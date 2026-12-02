@@ -1,0 +1,37 @@
+"""Plain data types shared by the pipeline and its adapters."""
+
+from dataclasses import dataclass
+from enum import Enum
+
+
+@dataclass(frozen=True)
+class VideoMetadata:
+    video_id: str
+    title: str
+    channel: str
+    duration_seconds: int
+    original_language: str | None
+
+
+@dataclass(frozen=True)
+class Segment:
+    """One timestamped piece of spoken text."""
+
+    start_seconds: float
+    text: str
+
+
+class ResultStatus(Enum):
+    CREATED = "created"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class VideoResult:
+    """Outcome of distilling one submitted URL."""
+
+    url: str
+    status: ResultStatus
+    video_id: str | None = None
+    message: str = ""

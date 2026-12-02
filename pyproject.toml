@@ -1,0 +1,34 @@
+[project]
+name = "knowledge-distiller"
+version = "0.1.0"
+description = "Distill YouTube Videos into Transcripts and Digests."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "yt-dlp",
+]
+
+[project.scripts]
+distill = "knowledge_distiller.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/knowledge_distiller"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

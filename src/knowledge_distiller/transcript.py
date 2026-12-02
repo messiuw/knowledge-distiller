@@ -3,7 +3,7 @@
 import re
 from datetime import date
 
-from knowledge_distiller.models import Segment, VideoMetadata
+from knowledge_distiller.models import Segment, TranscriptSource, VideoMetadata
 
 _PARAGRAPH_TARGET_SECONDS = 30
 _PARAGRAPH_MAX_SECONDS = 60
@@ -65,7 +65,10 @@ def transcript_file_name(metadata: VideoMetadata, today: date) -> str:
 
 
 def render_transcript(
-    metadata: VideoMetadata, language: str, segments: list[Segment]
+    metadata: VideoMetadata,
+    language: str,
+    source: TranscriptSource,
+    segments: list[Segment],
 ) -> str:
     url = f"https://www.youtube.com/watch?v={metadata.video_id}"
     header = [
@@ -74,7 +77,7 @@ def render_transcript(
         f"- Channel: {metadata.channel}",
         f"- URL: {url}",
         f"- Language: {language}",
-        "- Source: captions",
+        f"- Source: {source.value}",
         "",
     ]
     body = [

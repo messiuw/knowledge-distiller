@@ -32,6 +32,21 @@ class Segment:
     text: str
 
 
+class TranscriptSource(Enum):
+    """Where a Transcript came from; `value` is shown in the Transcript header."""
+
+    CAPTIONS = "captions"
+    WHISPER = "Whisper"
+
+
+@dataclass(frozen=True)
+class Transcription:
+    """The result of transcribing audio: segments and the detected language."""
+
+    segments: list[Segment]
+    language: str
+
+
 class ResultStatus(Enum):
     CREATED = "created"
     SKIPPED = "skipped"

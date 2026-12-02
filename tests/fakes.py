@@ -1,7 +1,9 @@
-"""In-memory fakes for the Summarizer and DigestStore adapters."""
+"""In-memory fakes for the Summarizer, DigestStore and Transcriber adapters."""
 
 from knowledge_distiller.digest_store import DigestStoreError
+from knowledge_distiller.models import Segment, Transcription
 from knowledge_distiller.summarizer import SummarizerError
+from knowledge_distiller.transcriber import TranscriberError
 
 
 def good_output(count=5):
@@ -51,3 +53,22 @@ class FakeDigestStore:
             raise DigestStoreError(self.error)
         self.notes = [n for n in self.notes if n[0] != video_id]
         self.notes.append((video_id, title, body_html))
+
+
+class FakeTranscriber:
+    """Returns a canned Transcription; records the audio files it was given and
+    whether they existed at that time."""
+
+    def __init__(self, segments=None, language="en", error=None):
+        self.segments = [Segment(0, "Whisper text.")] if segments is None else segments
+        self.language = language
+        self.error = error
+        self.audio_files = []
+        self.existed = []
+
+    def transcribe(self, audio_file):
+        self.audio_files.append(audio_file)
+        self.existed.append(audio_file.exists())
+        if self.error:
+            raise TranscriberError(self.error)
+        return Transcription(self.segments, self.language)

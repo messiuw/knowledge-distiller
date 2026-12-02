@@ -1,7 +1,7 @@
 from datetime import date
 
 import pytest
-from fakes import FakeDigestStore, FakeSummarizer, good_output
+from fakes import FakeDigestStore, FakeSummarizer, FakeTranscriber, good_output
 
 from knowledge_distiller.models import (
     CaptionTrack,
@@ -24,6 +24,8 @@ class FakeVideoSource:
         self.tracks: dict[str, dict[CaptionTrack, list[Segment]]] = {}
         self.broken: set[str] = set()
         self.broken_tracks: set[CaptionTrack] = set()
+        self.audio_dirs: list = []
+        self.audio_error: str | None = None
 
     def add(self, video_id, *, title="A Title", language="en", captions=None):
         """Add a Video; `captions` become its manual track in the original language."""
@@ -50,15 +52,33 @@ class FakeVideoSource:
             raise VideoSourceError("caption track has no json3 format")
         return self.tracks[video_id][track]
 
+    def download_audio(self, video_id, directory):
+        self.audio_dirs.append(directory)
+        if self.audio_error:
+            raise VideoSourceError(self.audio_error)
+        path = directory / f"{video_id}.m4a"
+        path.write_bytes(b"dummy audio")
+        return path
 
-def run(source, urls, transcript_dir, summarizer=None, store=None, **kwargs):
+
+def run(
+    source,
+    urls,
+    transcript_dir,
+    summarizer=None,
+    store=None,
+    transcriber=None,
+    options=None,
+    **kwargs,
+):
     return distill(
         urls,
-        Options(),
+        options or Options(),
         Adapters(
             video_source=source,
             summarizer=summarizer or FakeSummarizer(),
             digest_store=store or FakeDigestStore(),
+            transcriber=transcriber or FakeTranscriber(),
         ),
         transcript_dir=transcript_dir,
         today=TODAY,
@@ -124,15 +144,19 @@ def test_title_is_sanitized_for_file_name(tmp_path):
     assert file.name == "2026-12-02 What A B test 1 [aaaaaaaaaaa].md"
 
 
-def test_video_without_suitable_captions_fails_and_writes_nothing(tmp_path):
+def test_video_without_suitable_captions_is_transcribed_with_whisper(tmp_path):
     source = FakeVideoSource()
     source.add("aaaaaaaaaaa")  # only auto-generated / translated captions exist
+    transcriber = FakeTranscriber([Segment(0, "Spoken words.")], language="en")
 
-    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path)
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, transcriber=transcriber)
 
-    assert result.status is ResultStatus.FAILED
-    assert "no manual captions in the original language (en)" in result.message
-    assert list(tmp_path.iterdir()) == []
+    assert result.status is ResultStatus.CREATED
+    assert len(transcriber.audio_files) == 1
+    [file] = tmp_path.iterdir()
+    text = file.read_text(encoding="utf-8")
+    assert "- Source: Whisper\n" in text
+    assert "[00:00] Spoken words." in text
 
 
 def test_auto_generated_and_translated_captions_are_ignored(tmp_path):
@@ -142,12 +166,136 @@ def test_auto_generated_and_translated_captions_are_ignored(tmp_path):
     source.add_track("aaaaaaaaaaa", "de-orig", [Segment(0, "auto")], manual=False)
     source.add_track("aaaaaaaaaaa", "en", [Segment(0, "translated")], manual=False)
     source.add_track("aaaaaaaaaaa", "en", [Segment(0, "manual english")])
+    transcriber = FakeTranscriber([Segment(0, "gesprochen.")], language="de")
 
-    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path)
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, transcriber=transcriber)
+
+    assert result.status is ResultStatus.CREATED
+    [file] = tmp_path.iterdir()
+    text = file.read_text(encoding="utf-8")
+    assert "gesprochen." in text
+    assert "auto" not in text and "translated" not in text
+    assert "manual english" not in text
+
+
+def test_manual_captions_are_preferred_over_whisper(tmp_path):
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "From captions.")])
+    transcriber = FakeTranscriber()
+
+    run(source, [url("aaaaaaaaaaa")], tmp_path, transcriber=transcriber)
+
+    [file] = tmp_path.iterdir()
+    assert "- Source: captions\n" in file.read_text(encoding="utf-8")
+    assert transcriber.audio_files == []
+    assert source.audio_dirs == []
+
+
+def test_transcribe_option_forces_whisper_even_with_manual_captions(tmp_path):
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "From captions.")])
+    transcriber = FakeTranscriber([Segment(0, "From whisper.")])
+
+    [result] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        tmp_path,
+        transcriber=transcriber,
+        options=Options(transcribe=True),
+    )
+
+    assert result.status is ResultStatus.CREATED
+    text = next(tmp_path.iterdir()).read_text(encoding="utf-8")
+    assert "From whisper." in text
+    assert "From captions." not in text
+
+
+def test_header_states_whisper_and_the_detected_language(tmp_path):
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", language="en")
+    transcriber = FakeTranscriber(language="fr")
+
+    run(source, [url("aaaaaaaaaaa")], tmp_path, transcriber=transcriber)
+
+    text = next(tmp_path.iterdir()).read_text(encoding="utf-8")
+    assert "- Language: fr\n- Source: Whisper\n" in text
+
+
+def test_summarizer_receives_the_whisper_segments(tmp_path):
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa")
+    segments = [Segment(3, "Whisper words.")]
+    summarizer = FakeSummarizer()
+
+    run(
+        source,
+        [url("aaaaaaaaaaa")],
+        tmp_path,
+        summarizer=summarizer,
+        transcriber=FakeTranscriber(segments),
+    )
+
+    assert summarizer.calls[0][1] == segments
+
+
+def test_audio_directory_is_removed_after_transcription(tmp_path):
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa")
+    transcriber = FakeTranscriber()
+
+    run(source, [url("aaaaaaaaaaa")], tmp_path, transcriber=transcriber)
+
+    assert transcriber.existed == [True]
+    [audio_dir] = source.audio_dirs
+    assert not audio_dir.exists()
+
+
+def test_audio_directory_is_removed_when_the_transcriber_fails(tmp_path):
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa")
+    transcriber = FakeTranscriber(error="whisper-cli crashed")
+    store = FakeDigestStore()
+
+    [result] = run(
+        source, [url("aaaaaaaaaaa")], tmp_path, store=store, transcriber=transcriber
+    )
 
     assert result.status is ResultStatus.FAILED
-    assert "original language (de)" in result.message
-    assert "only in: en" in result.message
+    assert "transcription failed: whisper-cli crashed" in result.message
+    [audio_dir] = source.audio_dirs
+    assert not audio_dir.exists()
+    assert list(tmp_path.iterdir()) == []
+    assert store.notes == []
+
+
+def test_audio_download_failure_fails_and_removes_the_audio_directory(tmp_path):
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa")
+    source.audio_error = "could not download audio: blocked"
+    transcriber = FakeTranscriber()
+
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, transcriber=transcriber)
+
+    assert result.status is ResultStatus.FAILED
+    assert result.message == "could not download audio: blocked"
+    assert transcriber.audio_files == []
+    assert not source.audio_dirs[0].exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_whisper_finding_no_speech_fails_and_writes_nothing(tmp_path):
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa")
+
+    [result] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        tmp_path,
+        transcriber=FakeTranscriber(segments=[]),
+    )
+
+    assert result.status is ResultStatus.FAILED
+    assert "no speech" in result.message
     assert list(tmp_path.iterdir()) == []
 
 
@@ -175,26 +323,27 @@ def test_regional_variant_matches_original_language(tmp_path):
     assert result.status is ResultStatus.CREATED
 
 
-def test_unknown_original_language_fails_saying_so(tmp_path):
+def test_unknown_original_language_uses_whisper_even_with_captions(tmp_path):
     source = FakeVideoSource()
     source.add("aaaaaaaaaaa", language=None, captions=[Segment(0, "x")])
+    transcriber = FakeTranscriber(language="es")
 
-    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path)
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, transcriber=transcriber)
 
-    assert result.status is ResultStatus.FAILED
-    assert "could not determine the original language" in result.message
-    assert list(tmp_path.iterdir()) == []
+    assert result.status is ResultStatus.CREATED
+    text = next(tmp_path.iterdir()).read_text(encoding="utf-8")
+    assert "- Language: es\n- Source: Whisper\n" in text
 
 
-def test_manual_track_without_text_fails_saying_so(tmp_path):
+def test_manual_track_without_text_falls_back_to_whisper(tmp_path):
     source = FakeVideoSource()
     source.add("aaaaaaaaaaa", captions=[])
+    transcriber = FakeTranscriber()
 
-    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path)
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, transcriber=transcriber)
 
-    assert result.status is ResultStatus.FAILED
-    assert "contain no text" in result.message
-    assert list(tmp_path.iterdir()) == []
+    assert result.status is ResultStatus.CREATED
+    assert len(transcriber.audio_files) == 1
 
 
 def test_unreadable_manual_track_reports_the_source_error(tmp_path):

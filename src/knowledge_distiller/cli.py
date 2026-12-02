@@ -9,6 +9,7 @@ from knowledge_distiller.digest_store import AppleNotesDigestStore
 from knowledge_distiller.models import ResultStatus, VideoResult
 from knowledge_distiller.pipeline import Adapters, Options, distill
 from knowledge_distiller.summarizer import ClaudeSummarizer
+from knowledge_distiller.transcriber import WhisperCppTranscriber
 from knowledge_distiller.video_source import YtDlpVideoSource
 
 DEFAULT_TRANSCRIPT_DIR = (
@@ -24,6 +25,7 @@ def _real_adapters(notes_folder: str = DEFAULT_NOTES_FOLDER) -> Adapters:
         video_source=YtDlpVideoSource(),
         summarizer=ClaudeSummarizer(),
         digest_store=AppleNotesDigestStore(notes_folder),
+        transcriber=WhisperCppTranscriber(),
     )
 
 
@@ -47,11 +49,16 @@ def main(
         description="Distill YouTube Videos into Digests and Transcript files.",
     )
     parser.add_argument("urls", nargs="+", metavar="url", help="YouTube Video URL")
+    parser.add_argument(
+        "--transcribe",
+        action="store_true",
+        help="always transcribe the audio with Whisper, even if captions exist",
+    )
     args = parser.parse_args(argv)
 
     results = distill(
         args.urls,
-        Options(),
+        Options(transcribe=args.transcribe),
         adapters or _real_adapters(),
         transcript_dir=transcript_dir,
         on_result=_print_result,

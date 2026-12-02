@@ -1,6 +1,7 @@
 """The Distill pipeline: the single seam between the CLI and the adapters."""
 
 import os
+import shutil
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -16,10 +17,13 @@ from knowledge_distiller.digest_store import DigestStore, DigestStoreError
 from knowledge_distiller.models import (
     CaptionTrack,
     ResultStatus,
+    Segment,
+    TranscriptSource,
     VideoMetadata,
     VideoResult,
 )
 from knowledge_distiller.summarizer import Summarizer, SummarizerError
+from knowledge_distiller.transcriber import Transcriber, TranscriberError
 from knowledge_distiller.transcript import render_transcript, transcript_file_name
 from knowledge_distiller.urls import InvalidVideoUrl, extract_video_id
 from knowledge_distiller.video_source import VideoSource, VideoSourceError
@@ -29,6 +33,9 @@ from knowledge_distiller.video_source import VideoSource, VideoSourceError
 class Options:
     """Behavior switches of a run. Later tickets add fields here."""
 
+    # Use Whisper even if suitable captions exist.
+    transcribe: bool = False
+
 
 @dataclass(frozen=True)
 class Adapters:
@@ -37,6 +44,7 @@ class Adapters:
     video_source: VideoSource
     summarizer: Summarizer
     digest_store: DigestStore
+    transcriber: Transcriber
 
 
 def distill(
@@ -59,7 +67,7 @@ def distill(
     progress = on_progress or (lambda url, step: None)
     results = []
     for url in urls:
-        result = _distill_one(url, adapters, transcript_dir, today, progress)
+        result = _distill_one(url, options, adapters, transcript_dir, today, progress)
         results.append(result)
         if on_result:
             on_result(result)
@@ -86,6 +94,7 @@ def _pick_manual_track(
 
 def _distill_one(
     url: str,
+    options: Options,
     adapters: Adapters,
     transcript_dir: Path,
     today: date,
@@ -100,24 +109,9 @@ def _distill_one(
     try:
         progress(url, "reading Video information")
         metadata = source.get_metadata(video_id)
-        language = metadata.original_language
-        if not language:
-            return _failed(
-                url, "could not determine the original language of the Video", video_id
-            )
-        tracks = source.list_caption_tracks(video_id)
-        track = _pick_manual_track(tracks, language)
-        if track is None:
-            return _failed(url, _no_track_message(tracks, language), video_id)
-        progress(url, "downloading captions")
-        segments = source.get_caption_segments(video_id, track)
-        if not segments:
-            return _failed(
-                url,
-                f"the manual captions in the original language ({language}) "
-                "contain no text",
-                video_id,
-            )
+        segments, language, transcript_source = _get_transcript(
+            url, video_id, metadata, options, adapters, progress
+        )
         progress(url, "summarizing")
         raw_summary = adapters.summarizer.summarize(metadata, segments)
         output = validate_summarizer_output(raw_summary, metadata.duration_seconds)
@@ -138,6 +132,10 @@ def _distill_one(
         )
     except VideoSourceError as error:
         return _failed(url, str(error), video_id)
+    except TranscriberError as error:
+        return _failed(url, f"transcription failed: {error}", video_id)
+    except NoSpeechError as error:
+        return _failed(url, str(error), video_id)
     except SummarizerError as error:
         return _failed(url, f"summarizing failed: {error}", video_id)
     except InvalidSummarizerOutput as error:
@@ -149,7 +147,7 @@ def _distill_one(
     progress(url, "writing Transcript")
     try:
         path = _write_transcript(
-            transcript_dir / file_name, metadata, language, segments
+            transcript_dir / file_name, metadata, language, transcript_source, segments
         )
     except OSError as error:
         return _failed(
@@ -175,18 +173,65 @@ def _ensure_writable_dir(directory: Path) -> None:
         raise TranscriptDirError(f"{directory}: {error}") from error
 
 
-def _no_track_message(tracks: list[CaptionTrack], language: str) -> str:
-    others = sorted({t.language for t in tracks if t.is_manual})
-    message = f"no manual captions in the original language ({language})"
-    if others:
-        message += f"; manual captions exist only in: {', '.join(others)}"
-    return message
+class NoSpeechError(Exception):
+    """Whisper found no speech in the audio."""
+
+
+def _get_transcript(
+    url: str,
+    video_id: str,
+    metadata: VideoMetadata,
+    options: Options,
+    adapters: Adapters,
+    progress: Callable[[str, str], None],
+) -> tuple[list[Segment], str, TranscriptSource]:
+    """Segments, language and source of the Transcript.
+
+    Manual captions in the original language win. Whisper is used if
+    `options.transcribe` is set, if there are no such captions (this includes
+    an unknown original language, which Whisper detects itself) or if they
+    contain no text.
+    """
+    source = adapters.video_source
+    language = metadata.original_language
+    if not options.transcribe and language:
+        track = _pick_manual_track(source.list_caption_tracks(video_id), language)
+        if track is not None:
+            progress(url, "downloading captions")
+            segments = source.get_caption_segments(video_id, track)
+            if segments:
+                return segments, language, TranscriptSource.CAPTIONS
+    return _transcribe(url, video_id, adapters, progress)
+
+
+def _transcribe(
+    url: str,
+    video_id: str,
+    adapters: Adapters,
+    progress: Callable[[str, str], None],
+) -> tuple[list[Segment], str, TranscriptSource]:
+    # The audio is large and only needed for transcription: always delete it.
+    audio_dir = Path(tempfile.mkdtemp(prefix="knowledge-distiller-audio-"))
+    try:
+        progress(url, "downloading audio")
+        audio_file = adapters.video_source.download_audio(video_id, audio_dir)
+        progress(url, "transcribing with Whisper")
+        transcription = adapters.transcriber.transcribe(audio_file)
+    finally:
+        shutil.rmtree(audio_dir, ignore_errors=True)
+    if not transcription.segments:
+        raise NoSpeechError("Whisper found no speech in the Video")
+    return transcription.segments, transcription.language, TranscriptSource.WHISPER
 
 
 def _write_transcript(
-    path: Path, metadata: VideoMetadata, language: str, segments: list
+    path: Path,
+    metadata: VideoMetadata,
+    language: str,
+    source: TranscriptSource,
+    segments: list[Segment],
 ) -> Path:
-    text = render_transcript(metadata, language, segments)
+    text = render_transcript(metadata, language, source, segments)
     _write_atomically(path, text)
     return path
 

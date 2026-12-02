@@ -1,4 +1,4 @@
-from fakes import FakeDigestStore, FakeSummarizer
+from fakes import FakeDigestStore, FakeSummarizer, FakeTranscriber
 
 from knowledge_distiller.cli import main
 from knowledge_distiller.models import CaptionTrack, Segment, VideoMetadata
@@ -20,6 +20,11 @@ class OneVideoSource:
     def get_caption_segments(self, video_id, track):
         return [Segment(0, "Hello.")]
 
+    def download_audio(self, video_id, directory):
+        path = directory / "audio.m4a"
+        path.write_bytes(b"audio")
+        return path
+
 
 def run(args, tmp_path):
     return main(
@@ -28,6 +33,7 @@ def run(args, tmp_path):
             video_source=OneVideoSource(),
             summarizer=FakeSummarizer(),
             digest_store=FakeDigestStore(),
+            transcriber=FakeTranscriber(language="de"),
         ),
         transcript_dir=tmp_path,
     )
@@ -49,3 +55,13 @@ def test_exit_code_is_non_zero_when_a_video_fails_and_failure_goes_to_stderr(
     assert code == 1
     assert "created: aaaaaaaaaaa" in captured.out
     assert "failed: bbbbbbbbbbb: video unavailable" in captured.err
+
+
+def test_transcribe_flag_forces_whisper(tmp_path):
+    code = run(["--transcribe", "https://youtu.be/aaaaaaaaaaa"], tmp_path)
+
+    [file] = tmp_path.iterdir()
+    assert code == 0
+    text = file.read_text(encoding="utf-8")
+    assert "- Source: Whisper" in text
+    assert "- Language: de" in text

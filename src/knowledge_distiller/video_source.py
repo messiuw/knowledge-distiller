@@ -1,6 +1,7 @@
 """VideoSource adapter: narrow interface plus the yt-dlp implementation."""
 
 import json
+from pathlib import Path
 from typing import Any, Protocol
 
 import yt_dlp
@@ -29,6 +30,11 @@ class VideoSource(Protocol):
 
     def get_caption_segments(self, video_id: str, track: CaptionTrack) -> list[Segment]:
         """Download one track. Raises VideoSourceError if it cannot be read."""
+        ...
+
+    def download_audio(self, video_id: str, directory: Path) -> Path:
+        """Download the audio of the Video into `directory` (any audio format)
+        and return the file. Raises VideoSourceError."""
         ...
 
 
@@ -162,3 +168,20 @@ class YtDlpVideoSource:
         if not body.strip():
             raise VideoSourceError("caption download was empty")
         return _parse_json3(body)
+
+    def download_audio(self, video_id: str, directory: Path) -> Path:
+        options = {
+            "logger": _QuietLogger(),
+            "format": "bestaudio/best",
+            "outtmpl": str(directory / f"{video_id}.%(ext)s"),
+            "noplaylist": True,
+        }
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                ydl.download([f"https://www.youtube.com/watch?v={video_id}"])
+        except yt_dlp.utils.YoutubeDLError as error:
+            raise VideoSourceError(f"could not download audio: {error}") from error
+        files = sorted(directory.glob(f"{video_id}.*"))
+        if not files:
+            raise VideoSourceError("audio download produced no file")
+        return files[0]

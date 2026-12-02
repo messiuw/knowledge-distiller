@@ -28,10 +28,18 @@ class FakeVideoSource:
         self.audio_dirs: list = []
         self.audio_error: str | None = None
 
-    def add(self, video_id, *, title="A Title", language="en", captions=None):
+    def add(
+        self,
+        video_id,
+        *,
+        title="A Title",
+        language="en",
+        captions=None,
+        duration_seconds=600,
+    ):
         """Add a Video; `captions` become its manual track in the original language."""
         self.metadata[video_id] = VideoMetadata(
-            video_id, title, "A Channel", 600, language
+            video_id, title, "A Channel", duration_seconds, language
         )
         self.tracks[video_id] = {}
         if captions is not None:
@@ -1549,3 +1557,38 @@ def test_failure_to_create_the_audio_folder_fails_the_video_not_the_batch(
 
     assert [r.status for r in results] == [ResultStatus.FAILED, ResultStatus.CREATED]
     assert "no space left" in results[0].message
+
+
+def long_video_run(tmp_path, duration_seconds):
+    source = FakeVideoSource()
+    source.add(
+        "aaaaaaaaaaa",
+        captions=[Segment(0, "Hello.")],
+        duration_seconds=duration_seconds,
+    )
+    steps = []
+    [result] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        tmp_path,
+        on_progress=lambda u, step: steps.append(step),
+    )
+    return result, steps
+
+
+def test_video_longer_than_three_hours_warns_but_is_still_processed(tmp_path):
+    result, steps = long_video_run(tmp_path, 3 * 3600 + 1)
+
+    assert result.status is ResultStatus.CREATED
+    assert "(warning: Video is 3.0 hours long" in result.message
+    assert any(step.startswith("warning: Video is 3.0 hours") for step in steps)
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+@pytest.mark.parametrize("duration", [3 * 3600, 600])
+def test_video_of_three_hours_or_less_has_no_warning(tmp_path, duration):
+    result, steps = long_video_run(tmp_path, duration)
+
+    assert result.status is ResultStatus.CREATED
+    assert "warning" not in result.message
+    assert not any("warning" in step for step in steps)

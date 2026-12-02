@@ -33,6 +33,9 @@ from knowledge_distiller.transcript_cache import (
 from knowledge_distiller.urls import InvalidVideoUrl, extract_video_id
 from knowledge_distiller.video_source import VideoSource, VideoSourceError
 
+# Videos longer than this get a warning; they are still processed in one piece.
+LONG_VIDEO_SECONDS = 3 * 3600
+
 
 @dataclass(frozen=True)
 class Options:
@@ -168,6 +171,7 @@ class _Run:
         try:
             self._progress(url, "reading Video information")
             metadata = self._adapters.video_source.get_metadata(video_id)
+            self._warn_if_long(url, metadata)
             transcript = self._get_transcript(url, video_id, metadata)
             self._progress(url, "summarizing")
             raw_summary = self._adapters.summarizer.summarize(
@@ -206,6 +210,17 @@ class _Run:
         return self._write_transcript_file(
             url, video_id, existing, file_name, metadata, transcript
         )
+
+    def _warn_if_long(self, url: str, metadata: VideoMetadata) -> None:
+        if metadata.duration_seconds <= LONG_VIDEO_SECONDS:
+            return
+        hours = metadata.duration_seconds / 3600
+        warning = (
+            f"Video is {hours:.1f} hours long (over {LONG_VIDEO_SECONDS // 3600}); "
+            "processing it in one piece, which can take very long"
+        )
+        self._warnings.append(warning)
+        self._progress(url, f"warning: {warning}")
 
     def _skip_result(
         self, url: str, video_id: str, existing: list[Path]

@@ -2,7 +2,7 @@ from fakes import FakeDigestStore, FakeSummarizer, FakeTranscriber
 
 from knowledge_distiller.cli import main
 from knowledge_distiller.models import CaptionTrack, Segment, VideoMetadata
-from knowledge_distiller.pipeline import Adapters, Folders
+from knowledge_distiller.pipeline import Adapters
 from knowledge_distiller.video_source import VideoSourceError
 
 
@@ -26,16 +26,27 @@ class OneVideoSource:
         return path
 
 
-def run(args, tmp_path):
+def everything_installed(tool):
+    return f"/usr/local/bin/{tool}"
+
+
+def run(args, tmp_path, which=everything_installed, config=None, store=None):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        config or f'transcript_folder = "{tmp_path / "transcripts"}"\n',
+        encoding="utf-8",
+    )
     return main(
         args,
         adapters=Adapters(
             video_source=OneVideoSource(),
             summarizer=FakeSummarizer(),
-            digest_store=FakeDigestStore(),
+            digest_store=store or FakeDigestStore(),
             transcriber=FakeTranscriber(language="de"),
         ),
-        folders=Folders(tmp_path / "transcripts", tmp_path / "cache"),
+        cache_dir=tmp_path / "cache",
+        which=which,
+        config_path=config_path,
     )
 
 
@@ -91,3 +102,84 @@ def test_skipped_video_exits_zero_and_force_regenerates(tmp_path, capsys):
     assert code == 0
     assert capsys.readouterr().out.startswith("created: aaaaaaaaaaa")
     assert len(list((tmp_path / "transcripts").iterdir())) == 1
+
+
+def test_missing_tools_name_their_install_commands_and_nothing_is_processed(
+    tmp_path, capsys
+):
+    store = FakeDigestStore()
+
+    code = run(
+        ["https://youtu.be/aaaaaaaaaaa"],
+        tmp_path,
+        which=lambda tool: "/bin/ffmpeg" if tool == "ffmpeg" else None,
+        store=store,
+    )
+
+    captured = capsys.readouterr()
+    assert code != 0
+    assert "brew install whisper-cpp" in captured.err
+    assert "https://claude.ai/install.sh" in captured.err
+    assert "brew install ffmpeg" not in captured.err
+    assert captured.out == ""
+    assert store.notes == []
+    assert not (tmp_path / "transcripts").exists()
+
+
+def test_transcript_folder_comes_from_the_config_file(tmp_path):
+    target = tmp_path / "elsewhere"
+
+    code = run(
+        ["https://youtu.be/aaaaaaaaaaa"],
+        tmp_path,
+        config=f'transcript_folder = "{target}"\n',
+    )
+
+    assert code == 0
+    assert len(list(target.iterdir())) == 1
+
+
+def test_invalid_config_exits_non_zero_without_processing(tmp_path, capsys):
+    store = FakeDigestStore()
+
+    code = run(
+        ["https://youtu.be/aaaaaaaaaaa"],
+        tmp_path,
+        config="colour = 'blue'\n",
+        store=store,
+    )
+
+    captured = capsys.readouterr()
+    assert code != 0
+    assert "config.toml" in captured.err
+    assert "'colour'" in captured.err
+    assert store.notes == []
+
+
+def test_long_video_warning_is_printed_to_stderr_without_ellipsis(tmp_path, capsys):
+    class LongVideoSource(OneVideoSource):
+        def get_metadata(self, video_id):
+            return VideoMetadata(video_id, "Title", "Channel", 4 * 3600, "en")
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        f'transcript_folder = "{tmp_path / "transcripts"}"\n', encoding="utf-8"
+    )
+
+    code = main(
+        ["https://youtu.be/aaaaaaaaaaa"],
+        adapters=Adapters(
+            video_source=LongVideoSource(),
+            summarizer=FakeSummarizer(),
+            digest_store=FakeDigestStore(),
+            transcriber=FakeTranscriber(),
+        ),
+        cache_dir=tmp_path / "cache",
+        which=everything_installed,
+        config_path=config_path,
+    )
+
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "aaaaaaaaaaa: warning: Video is 4.0 hours long" in err
+    assert "one piece, which can take very long…" not in err

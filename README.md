@@ -4,23 +4,33 @@ Turns a YouTube video into a compact, readable record of its most important cont
 
 Currently implemented: `distill <url>` takes the Video's manual captions in its original language as the Transcript (without them, or with `--transcribe`, the audio is transcribed locally with whisper.cpp, model `large-v3-turbo`, language auto-detected), has `claude -p` write a German Summary and 5 to 10 Key Points (each linked to its moment in the Video), stores that Digest in Apple Notes (iCloud account, folder "Knowledge Distiller", created if missing) and then writes the Transcript to iCloud Drive. If the Notes write fails, no Transcript file is written; if the Transcript write fails after the Digest, running the Video again replaces that Digest.
 
-Requires macOS (Apple Notes via `osascript`), the `claude` CLI, logged in with your Claude subscription, and Homebrew packages for transcription:
-
-```sh
-brew install whisper-cpp ffmpeg
-```
-
-The Whisper model (`ggml-large-v3-turbo.bin`, about 1.6 GB) is downloaded on first use into `~/Library/Caches/knowledge-distiller/`.
-
 ## Install
 
-Requires [uv](https://docs.astral.sh/uv/).
+Requires macOS (Apple Notes via `osascript`) and [uv](https://docs.astral.sh/uv/).
 
-```sh
-uv tool install .
-# upgrade yt-dlp independently when YouTube changes break downloads:
-uv tool upgrade knowledge-distiller
-```
+1. Install the tool:
+
+   ```sh
+   uv tool install .
+   # upgrade yt-dlp independently when YouTube changes break downloads:
+   uv tool upgrade knowledge-distiller
+   ```
+
+2. Install the tools used for transcription:
+
+   ```sh
+   brew install ffmpeg whisper-cpp
+   ```
+
+3. Install the `claude` CLI (Claude Code) and log in with your Claude subscription, no API credits needed. Run `claude` once and follow the login prompt:
+
+   ```sh
+   curl -fsSL https://claude.ai/install.sh | bash
+   ```
+
+`distill` checks at start-up that `ffmpeg`, `whisper-cli` and `claude` are on the `PATH`. If any is missing it prints the install command for each and exits with code 2 without processing anything.
+
+The Whisper model (`ggml-large-v3-turbo.bin`, about 1.6 GB) is downloaded on first use into `~/Library/Caches/knowledge-distiller/`.
 
 ## Usage
 
@@ -30,8 +40,29 @@ distill [--transcribe] <url> [<url> ...]
 
 `--transcribe` always uses Whisper, even if manual captions exist. Whisper is also used when the Video's original language cannot be determined, or when its manual captions are empty or unreadable; progress lines on stderr say why. The Transcript header states the source (`captions` or `Whisper`) and the language (detected by Whisper in the latter case). The downloaded audio lives in a temporary directory and is deleted after transcription.
 
-Each URL gets one result line (`created`, `skipped` or `failed` with reason); the exit code is non-zero if any Video failed. Transcript files go to
-`~/Library/Mobile Documents/com~apple~CloudDocs/Knowledge Distiller/Transcripts` as `<YYYY-MM-DD> <title> [<video-id>].md`.
+Progress (reading Video information, downloading audio or captions, transcribing, summarizing, writing) is printed to stderr. A Video longer than three hours triggers a warning (on stderr and in its result line) but is processed normally, in one piece, which can take very long.
+
+Each URL gets one result line (`created`, `skipped` or `failed` with reason); the exit code is 1 if any Video failed and 2 if the configuration is invalid or a required tool is missing. Transcript files go to the Transcript folder (default `~/Library/Mobile Documents/com~apple~CloudDocs/Knowledge Distiller/Transcripts`) as `<YYYY-MM-DD> <title> [<video-id>].md`.
+
+### Options
+
+- `--transcribe`: always transcribe with Whisper, even if manual captions exist.
+- `--force`: regenerate Videos that are already distilled (replaces the Digest and Transcript instead of skipping).
+
+## Configuration
+
+`distill` works without any configuration. To change the defaults, create `~/.config/knowledge-distiller/config.toml` (this exact path, also on macOS). All keys are optional strings:
+
+```toml
+# Folder in Apple Notes (iCloud account) for the Digests.
+notes_folder = "Knowledge Distiller"
+# Where Transcript files are written; "~" is expanded.
+transcript_folder = "~/Library/Mobile Documents/com~apple~CloudDocs/Knowledge Distiller/Transcripts"
+# Whisper model, downloaded as ggml-<name>.bin on first use.
+whisper_model = "large-v3-turbo"
+```
+
+Invalid TOML, unknown keys and values of the wrong type are reported with the file and key name, and `distill` exits with code 2 without processing anything. Cached Transcripts made with a different Whisper model are not reused with `--transcribe`.
 
 ## Development
 

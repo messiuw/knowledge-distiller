@@ -27,19 +27,27 @@ class FakeSummarizer:
 
 
 class FakeDigestStore:
-    """Records Digests in memory; fails on write if `error` is set."""
+    """Records Digests in memory (one list entry per note, so duplicates are
+    visible); fails on write if `error` is set."""
 
     def __init__(self, error=None):
         self.error = error
-        self.digests = {}
+        self.notes = []  # (video_id, title, body_html)
+
+    @property
+    def digests(self):
+        return {video_id: (title, body) for video_id, title, body in self.notes}
 
     def exists(self, video_id):
-        return video_id in self.digests
+        return any(note[0] == video_id for note in self.notes)
 
     def create(self, video_id, title, body_html):
         if self.error:
             raise DigestStoreError(self.error)
-        self.digests[video_id] = (title, body_html)
+        self.notes.append((video_id, title, body_html))
 
     def replace(self, video_id, title, body_html):
-        self.create(video_id, title, body_html)
+        if self.error:
+            raise DigestStoreError(self.error)
+        self.notes = [n for n in self.notes if n[0] != video_id]
+        self.notes.append((video_id, title, body_html))

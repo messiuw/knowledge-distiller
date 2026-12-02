@@ -4,6 +4,8 @@ import html
 import subprocess
 from typing import Protocol
 
+from knowledge_distiller.digest import video_marker
+
 
 class DigestStoreError(Exception):
     """The Digest could not be read from or written to the store."""
@@ -26,12 +28,14 @@ class DigestStore(Protocol):
 
 
 # All data reaches the script via argv, never via string interpolation.
-# argv: action, folder name, video ID, title, body HTML.
+# argv: action, folder name, marker, title, body HTML. The marker is the Video
+# link of the Digest. `whose` narrows the notes inside Notes; the case-sensitive
+# re-check guards against its case-insensitive matching.
 _APPLESCRIPT = """
 on run argv
     set theAction to item 1 of argv
     set folderName to item 2 of argv
-    set videoId to item 3 of argv
+    set marker to item 3 of argv
     set noteTitle to item 4 of argv
     set noteBody to item 5 of argv
     tell application "Notes"
@@ -40,22 +44,28 @@ on run argv
                 make new folder with properties {name:folderName}
             end if
             set theFolder to folder folderName
-            set matches to {}
-            repeat with theNote in (notes of theFolder)
-                if (body of theNote) contains videoId then
-                    set end of matches to theNote
+            if theAction is not "create" then
+                set candidates to (notes of theFolder whose body contains marker)
+                set matches to {}
+                considering case
+                    repeat with candidate in candidates
+                        set theNote to contents of candidate
+                        if (body of theNote) contains marker then
+                            set end of matches to theNote
+                        end if
+                    end repeat
+                end considering
+                if theAction is "exists" then
+                    if (count of matches) > 0 then return "yes"
+                    return "no"
                 end if
-            end repeat
-            if theAction is "exists" then
-                if (count of matches) > 0 then return "yes"
-                return "no"
-            end if
-            if theAction is "replace" then
-                repeat with theNote in matches
-                    delete theNote
-                end repeat
             end if
             make new note at theFolder with properties {name:noteTitle, body:noteBody}
+            if theAction is "replace" then
+                repeat with oldNote in matches
+                    delete (contents of oldNote)
+                end repeat
+            end if
         end tell
     end tell
     return "ok"
@@ -63,13 +73,15 @@ end run
 """
 
 _TIMEOUT_SECONDS = 120
+_ACTION_LABELS = {"exists": "lookup", "create": "write", "replace": "replace"}
 
 
 class AppleNotesDigestStore:
     """DigestStore backed by Apple Notes (iCloud account) via `osascript`.
 
-    Not unit tested; verified manually. A Digest is found by its Video ID,
-    which appears in the Video links of the note body.
+    Not unit tested; verified manually. A Digest is found by its Video link
+    (`video_marker`), which every Digest body contains. `replace` creates the
+    new note before deleting the old ones, so a failure never loses a Digest.
     """
 
     def __init__(self, folder_name: str, executable: str = "osascript") -> None:
@@ -92,7 +104,7 @@ class AppleNotesDigestStore:
             _APPLESCRIPT,
             action,
             self._folder_name,
-            video_id,
+            video_marker(video_id),
             title,
             body,
         ]
@@ -112,10 +124,20 @@ class AppleNotesDigestStore:
             raise DigestStoreError(
                 f"Apple Notes did not respond within {_TIMEOUT_SECONDS} seconds"
             ) from error
-        if completed.returncode != 0:
+        except OSError as error:
             raise DigestStoreError(
-                f"Apple Notes write failed: {completed.stderr.strip()}"
-            )
+                f"could not run `{self._executable}`: {error}"
+            ) from error
+        if completed.returncode != 0:
+            stderr = completed.stderr.strip()
+            message = f"Apple Notes {_ACTION_LABELS[action]} failed: {stderr}"
+            if "-1743" in stderr:
+                message += (
+                    " (Automation permission missing: allow this terminal to "
+                    "control Notes in System Settings > Privacy & Security > "
+                    "Automation)"
+                )
+            raise DigestStoreError(message)
         return completed.stdout.strip()
 
 

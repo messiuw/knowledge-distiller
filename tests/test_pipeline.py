@@ -10,6 +10,7 @@ from knowledge_distiller.models import (
     VideoMetadata,
 )
 from knowledge_distiller.pipeline import Adapters, Options, distill
+from knowledge_distiller.summarizer import SummarizerError
 from knowledge_distiller.video_source import VideoSourceError
 
 TODAY = date(2026, 12, 2)
@@ -406,3 +407,110 @@ def test_digest_is_written_before_the_transcript_file(tmp_path):
     assert result.status is ResultStatus.CREATED
     assert files_at_digest_time == [[]]
     assert len(list(tmp_path.iterdir())) == 1
+
+
+def test_digest_names_the_transcript_file_that_was_written(tmp_path):
+    source, store = digest_for()
+
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, store=store)
+
+    [file] = tmp_path.iterdir()
+    _, body = store.digests["aaaaaaaaaaa"]
+    assert f"<b>Transkript:</b> {file.name}</div>" in body
+    assert result.message == str(file)
+
+
+def test_retry_after_transcript_write_failure_leaves_exactly_one_digest(tmp_path):
+    source, store = digest_for()
+    # A directory in the Transcript's place makes only the file write fail.
+    blocker = tmp_path / "2026-12-02 Hello World [aaaaaaaaaaa].md"
+    blocker.mkdir()
+
+    [first] = run(source, [url("aaaaaaaaaaa")], tmp_path, store=store)
+
+    assert first.status is ResultStatus.FAILED
+    assert "could not write Transcript" in first.message
+    assert "Digest was already written" in first.message
+    assert len(store.notes) == 1
+
+    blocker.rmdir()
+    [second] = run(source, [url("aaaaaaaaaaa")], tmp_path, store=store)
+
+    assert second.status is ResultStatus.CREATED
+    assert len(store.notes) == 1
+    assert blocker.is_file()
+
+
+def test_unwritable_transcript_folder_fails_before_the_digest_is_written(tmp_path):
+    source, store = digest_for()
+    not_a_folder = tmp_path / "file"
+    not_a_folder.write_text("x")
+
+    [result] = run(source, [url("aaaaaaaaaaa")], not_a_folder, store=store)
+
+    assert result.status is ResultStatus.FAILED
+    assert "could not write Transcript" in result.message
+    assert store.notes == []
+
+
+def test_one_failing_summarizer_does_not_stop_the_other_videos(tmp_path):
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "Hi.")])
+    source.add("bbbbbbbbbbb", captions=[Segment(0, "Hi.")])
+
+    class FlakySummarizer(FakeSummarizer):
+        def summarize(self, metadata, segments):
+            if metadata.video_id == "aaaaaaaaaaa":
+                raise SummarizerError("claude is down")
+            return super().summarize(metadata, segments)
+
+    store = FakeDigestStore()
+
+    results = run(
+        source,
+        [url("aaaaaaaaaaa"), url("bbbbbbbbbbb")],
+        tmp_path,
+        FlakySummarizer(),
+        store,
+    )
+
+    assert [r.status for r in results] == [ResultStatus.FAILED, ResultStatus.CREATED]
+    assert "claude is down" in results[0].message
+    assert list(store.digests) == ["bbbbbbbbbbb"]
+    assert [f.name for f in tmp_path.iterdir()] == [
+        "2026-12-02 A Title [bbbbbbbbbbb].md"
+    ]
+
+
+def test_key_points_are_listed_by_start_time(tmp_path):
+    source, store = digest_for()
+    output = good_output()
+    output["key_points"] = [
+        {"start_seconds": s, "text": f"P{s}"} for s in (300, 10, 200, 0, 100)
+    ]
+
+    run(source, [url("aaaaaaaaaaa")], tmp_path, FakeSummarizer(output), store)
+
+    _, body = store.digests["aaaaaaaaaaa"]
+    positions = [body.index(f"P{s}<") for s in (0, 10, 100, 200, 300)]
+    assert positions == sorted(positions)
+
+
+def test_unknown_duration_is_shown_as_unbekannt(tmp_path):
+    source, store = digest_for()
+    source.metadata["aaaaaaaaaaa"] = VideoMetadata("aaaaaaaaaaa", "T", "C", 0, "en")
+
+    run(source, [url("aaaaaaaaaaa")], tmp_path, store=store)
+
+    _, body = store.digests["aaaaaaaaaaa"]
+    assert "<b>Dauer:</b> unbekannt</div>" in body
+
+
+def test_empty_title_falls_back_to_the_video_id_for_the_note(tmp_path):
+    source, store = digest_for()
+    source.metadata["aaaaaaaaaaa"] = VideoMetadata("aaaaaaaaaaa", "  ", "C", 600, "en")
+
+    run(source, [url("aaaaaaaaaaa")], tmp_path, store=store)
+
+    title, _ = store.digests["aaaaaaaaaaa"]
+    assert title == "aaaaaaaaaaa"

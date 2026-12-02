@@ -1,6 +1,7 @@
 """The Distill pipeline: the single seam between the CLI and the adapters."""
 
 import os
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -9,7 +10,7 @@ from pathlib import Path
 from knowledge_distiller.digest import (
     InvalidSummarizerOutput,
     render_digest_html,
-    validate_summary,
+    validate_summarizer_output,
 )
 from knowledge_distiller.digest_store import DigestStore, DigestStoreError
 from knowledge_distiller.models import (
@@ -119,18 +120,21 @@ def _distill_one(
             )
         progress(url, "summarizing")
         raw_summary = adapters.summarizer.summarize(metadata, segments)
-        summary = validate_summary(raw_summary, metadata.duration_seconds)
+        output = validate_summarizer_output(raw_summary, metadata.duration_seconds)
         file_name = transcript_file_name(metadata, today)
+        # Fail before the Notes write if the Transcript could not be written
+        # anyway, so no Digest is left without its Transcript.
+        _ensure_writable_dir(transcript_dir)
         progress(url, "writing Digest")
-        # Digest first: if Notes fails, no Transcript file is written.
-        adapters.digest_store.create(
+        # Digest first: if Notes fails, no Transcript file is written. A Digest
+        # left behind by an earlier run whose Transcript write failed is
+        # replaced, so a retry never creates a duplicate note.
+        store = adapters.digest_store
+        write_digest = store.replace if store.exists(video_id) else store.create
+        write_digest(
             video_id,
-            metadata.title,
-            render_digest_html(metadata, summary, file_name, today),
-        )
-        progress(url, "writing Transcript")
-        path = _write_transcript(
-            transcript_dir / file_name, metadata, language, segments
+            metadata.title.strip() or video_id,
+            render_digest_html(metadata, output, file_name, today),
         )
     except VideoSourceError as error:
         return _failed(url, str(error), video_id)
@@ -140,9 +144,35 @@ def _distill_one(
         return _failed(url, f"invalid Summarizer output: {error}", video_id)
     except DigestStoreError as error:
         return _failed(url, f"could not write Digest: {error}", video_id)
-    except OSError as error:
+    except TranscriptDirError as error:
         return _failed(url, f"could not write Transcript: {error}", video_id)
+    progress(url, "writing Transcript")
+    try:
+        path = _write_transcript(
+            transcript_dir / file_name, metadata, language, segments
+        )
+    except OSError as error:
+        return _failed(
+            url,
+            f"could not write Transcript: {error}; the Digest was already "
+            "written and is replaced when you run the Video again",
+            video_id,
+        )
     return VideoResult(url, ResultStatus.CREATED, video_id, str(path))
+
+
+class TranscriptDirError(Exception):
+    """The Transcript folder does not exist and cannot be created, or is not
+    writable."""
+
+
+def _ensure_writable_dir(directory: Path) -> None:
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=directory):
+            pass
+    except OSError as error:
+        raise TranscriptDirError(f"{directory}: {error}") from error
 
 
 def _no_track_message(tracks: list[CaptionTrack], language: str) -> str:

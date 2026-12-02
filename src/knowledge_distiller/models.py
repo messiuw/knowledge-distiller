@@ -57,8 +57,9 @@ class KeyPoint:
 
 
 @dataclass(frozen=True)
-class Summary:
-    """The validated result of summarizing a Video: German Summary and Key Points."""
+class SummarizerOutput:
+    """The validated result of summarizing a Video: the Summary (2-3 German
+    sentences) and the Key Points."""
 
     summary: str
     key_points: list[KeyPoint]

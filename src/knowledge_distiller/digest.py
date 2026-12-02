@@ -4,7 +4,7 @@ import html
 from datetime import date
 from typing import Any
 
-from knowledge_distiller.models import KeyPoint, Summary, VideoMetadata
+from knowledge_distiller.models import KeyPoint, SummarizerOutput, VideoMetadata
 from knowledge_distiller.transcript import format_timestamp
 
 MIN_KEY_POINTS = 5
@@ -22,14 +22,23 @@ def video_url(video_id: str, start_seconds: int | None = None) -> str:
     return url
 
 
+def video_marker(video_id: str) -> str:
+    """Text that identifies the Video's Digest: the Video link in its body.
+
+    The Digest store finds existing Digests by this marker, so it must be
+    contained verbatim in every rendered Digest body.
+    """
+    return video_url(video_id)
+
+
 def _non_empty_text(value: Any, what: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise InvalidSummarizerOutput(f"{what} is missing or empty")
     return value.strip()
 
 
-def validate_summary(output: Any, duration_seconds: int) -> Summary:
-    """Check the Summarizer output (parsed JSON) and turn it into a Summary.
+def validate_summarizer_output(output: Any, duration_seconds: int) -> SummarizerOutput:
+    """Check the Summarizer output (parsed JSON) and turn it into a SummarizerOutput.
 
     Expected shape: {"summary": str, "key_points": [{"start_seconds": int,
     "text": str}, ...]} with 5 to 10 Key Points. Start times must lie within
@@ -64,7 +73,7 @@ def validate_summary(output: Any, duration_seconds: int) -> Summary:
                 f"(0..{duration_seconds}s)"
             )
         points.append(KeyPoint(start, text))
-    return Summary(summary, points)
+    return SummarizerOutput(summary, points)
 
 
 def _point_url(video_id: str, point: KeyPoint) -> str:
@@ -73,29 +82,35 @@ def _point_url(video_id: str, point: KeyPoint) -> str:
 
 def render_digest_html(
     metadata: VideoMetadata,
-    summary: Summary,
+    output: SummarizerOutput,
     transcript_file_name: str,
     today: date,
 ) -> str:
     """The Digest body: metadata block, Summary, Key Points with time links.
 
-    All text is HTML-escaped. The note title is stored separately.
+    All text is HTML-escaped. The note title is stored separately. Key Points
+    are listed by start time.
     """
     esc = html.escape
     url = esc(video_url(metadata.video_id), quote=True)
     items = "\n".join(
         f'<li><a href="{_point_url(metadata.video_id, point)}">'
         f"{format_timestamp(point.start_seconds)}</a> {esc(point.text)}</li>"
-        for point in summary.key_points
+        for point in sorted(output.key_points, key=lambda p: p.start_seconds)
+    )
+    duration = (
+        format_timestamp(metadata.duration_seconds)
+        if metadata.duration_seconds > 0
+        else "unbekannt"
     )
     return (
-        f"<div><b>Channel:</b> {esc(metadata.channel)}</div>\n"
+        f"<div><b>Kanal:</b> {esc(metadata.channel)}</div>\n"
         f'<div><b>Video:</b> <a href="{url}">{url}</a></div>\n'
-        f"<div><b>Duration:</b> {format_timestamp(metadata.duration_seconds)}</div>\n"
-        f"<div><b>Processed:</b> {today.isoformat()}</div>\n"
-        f"<div><b>Transcript:</b> {esc(transcript_file_name)}</div>\n"
+        f"<div><b>Dauer:</b> {duration}</div>\n"
+        f"<div><b>Verarbeitet am:</b> {today.isoformat()}</div>\n"
+        f"<div><b>Transkript:</b> {esc(transcript_file_name)}</div>\n"
         "<h2>Zusammenfassung</h2>\n"
-        f"<p>{esc(summary.summary)}</p>\n"
+        f"<p>{esc(output.summary)}</p>\n"
         "<h2>Kernpunkte</h2>\n"
         f"<ul>\n{items}\n</ul>\n"
     )

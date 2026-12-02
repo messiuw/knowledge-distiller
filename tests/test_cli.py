@@ -1,3 +1,5 @@
+from fakes import FakeDigestStore, FakeSummarizer
+
 from knowledge_distiller.cli import main
 from knowledge_distiller.models import CaptionTrack, Segment, VideoMetadata
 from knowledge_distiller.pipeline import Adapters
@@ -21,7 +23,13 @@ class OneVideoSource:
 
 def run(args, tmp_path):
     return main(
-        args, adapters=Adapters(video_source=OneVideoSource()), transcript_dir=tmp_path
+        args,
+        adapters=Adapters(
+            video_source=OneVideoSource(),
+            summarizer=FakeSummarizer(),
+            digest_store=FakeDigestStore(),
+        ),
+        transcript_dir=tmp_path,
     )
 
 

@@ -6,12 +6,19 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from knowledge_distiller.digest import (
+    InvalidSummarizerOutput,
+    render_digest_html,
+    validate_summary,
+)
+from knowledge_distiller.digest_store import DigestStore, DigestStoreError
 from knowledge_distiller.models import (
     CaptionTrack,
     ResultStatus,
     VideoMetadata,
     VideoResult,
 )
+from knowledge_distiller.summarizer import Summarizer, SummarizerError
 from knowledge_distiller.transcript import render_transcript, transcript_file_name
 from knowledge_distiller.urls import InvalidVideoUrl, extract_video_id
 from knowledge_distiller.video_source import VideoSource, VideoSourceError
@@ -27,6 +34,8 @@ class Adapters:
     """The injected adapters. Later tickets add fields here."""
 
     video_source: VideoSource
+    summarizer: Summarizer
+    digest_store: DigestStore
 
 
 def distill(
@@ -108,10 +117,29 @@ def _distill_one(
                 "contain no text",
                 video_id,
             )
+        progress(url, "summarizing")
+        raw_summary = adapters.summarizer.summarize(metadata, segments)
+        summary = validate_summary(raw_summary, metadata.duration_seconds)
+        file_name = transcript_file_name(metadata, today)
+        progress(url, "writing Digest")
+        # Digest first: if Notes fails, no Transcript file is written.
+        adapters.digest_store.create(
+            video_id,
+            metadata.title,
+            render_digest_html(metadata, summary, file_name, today),
+        )
         progress(url, "writing Transcript")
-        path = _write_transcript(transcript_dir, metadata, language, segments, today)
+        path = _write_transcript(
+            transcript_dir / file_name, metadata, language, segments
+        )
     except VideoSourceError as error:
         return _failed(url, str(error), video_id)
+    except SummarizerError as error:
+        return _failed(url, f"summarizing failed: {error}", video_id)
+    except InvalidSummarizerOutput as error:
+        return _failed(url, f"invalid Summarizer output: {error}", video_id)
+    except DigestStoreError as error:
+        return _failed(url, f"could not write Digest: {error}", video_id)
     except OSError as error:
         return _failed(url, f"could not write Transcript: {error}", video_id)
     return VideoResult(url, ResultStatus.CREATED, video_id, str(path))
@@ -126,14 +154,9 @@ def _no_track_message(tracks: list[CaptionTrack], language: str) -> str:
 
 
 def _write_transcript(
-    transcript_dir: Path,
-    metadata: VideoMetadata,
-    language: str,
-    segments: list,
-    today: date,
+    path: Path, metadata: VideoMetadata, language: str, segments: list
 ) -> Path:
     text = render_transcript(metadata, language, segments)
-    path = transcript_dir / transcript_file_name(metadata, today)
     _write_atomically(path, text)
     return path
 

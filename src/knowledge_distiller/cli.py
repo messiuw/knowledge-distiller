@@ -5,8 +5,10 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from knowledge_distiller.digest_store import AppleNotesDigestStore
 from knowledge_distiller.models import ResultStatus, VideoResult
 from knowledge_distiller.pipeline import Adapters, Options, distill
+from knowledge_distiller.summarizer import ClaudeSummarizer
 from knowledge_distiller.video_source import YtDlpVideoSource
 
 DEFAULT_TRANSCRIPT_DIR = (
@@ -14,6 +16,15 @@ DEFAULT_TRANSCRIPT_DIR = (
     / "Library/Mobile Documents/com~apple~CloudDocs"
     / "Knowledge Distiller/Transcripts"
 )
+DEFAULT_NOTES_FOLDER = "Knowledge Distiller"
+
+
+def _real_adapters(notes_folder: str = DEFAULT_NOTES_FOLDER) -> Adapters:
+    return Adapters(
+        video_source=YtDlpVideoSource(),
+        summarizer=ClaudeSummarizer(),
+        digest_store=AppleNotesDigestStore(notes_folder),
+    )
 
 
 def _print_result(result: VideoResult) -> None:
@@ -32,7 +43,8 @@ def main(
     `adapters` and `transcript_dir` are injectable for tests.
     """
     parser = argparse.ArgumentParser(
-        prog="distill", description="Distill YouTube Videos into Transcript files."
+        prog="distill",
+        description="Distill YouTube Videos into Digests and Transcript files.",
     )
     parser.add_argument("urls", nargs="+", metavar="url", help="YouTube Video URL")
     args = parser.parse_args(argv)
@@ -40,7 +52,7 @@ def main(
     results = distill(
         args.urls,
         Options(),
-        adapters or Adapters(video_source=YtDlpVideoSource()),
+        adapters or _real_adapters(),
         transcript_dir=transcript_dir,
         on_result=_print_result,
     )

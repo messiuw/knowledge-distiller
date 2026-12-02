@@ -46,3 +46,19 @@ class VideoResult:
     status: ResultStatus
     video_id: str | None = None
     message: str = ""
+
+
+@dataclass(frozen=True)
+class KeyPoint:
+    """One of the Key Points of a Video, in German, with its start time."""
+
+    start_seconds: int
+    text: str
+
+
+@dataclass(frozen=True)
+class Summary:
+    """The validated result of summarizing a Video: German Summary and Key Points."""
+
+    summary: str
+    key_points: list[KeyPoint]

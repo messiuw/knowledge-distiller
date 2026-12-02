@@ -1,5 +1,8 @@
 from datetime import date
 
+import pytest
+from fakes import FakeDigestStore, FakeSummarizer, good_output
+
 from knowledge_distiller.models import (
     CaptionTrack,
     ResultStatus,
@@ -47,11 +50,15 @@ class FakeVideoSource:
         return self.tracks[video_id][track]
 
 
-def run(source, urls, transcript_dir, **kwargs):
+def run(source, urls, transcript_dir, summarizer=None, store=None, **kwargs):
     return distill(
         urls,
         Options(),
-        Adapters(video_source=source),
+        Adapters(
+            video_source=source,
+            summarizer=summarizer or FakeSummarizer(),
+            digest_store=store or FakeDigestStore(),
+        ),
         transcript_dir=transcript_dir,
         today=TODAY,
         **kwargs,
@@ -252,3 +259,150 @@ def test_paragraph_break_after_sentence_end_with_closing_quote(tmp_path):
     assert '[00:00] Intro He said "stop."\n\n[00:40] Next' in file.read_text(
         encoding="utf-8"
     )
+
+
+def digest_for(video_id="aaaaaaaaaaa"):
+    """A source with one captioned Video (duration 600s) and a fresh store."""
+    source = FakeVideoSource()
+    source.add(video_id, title="Hello <World>", captions=[Segment(0, "Hi.")])
+    return source, FakeDigestStore()
+
+
+def test_digest_has_metadata_summary_and_key_points_in_order(tmp_path):
+    source, store = digest_for()
+    summarizer = FakeSummarizer(
+        {
+            "summary": "Zusammenfassung <eins>.",
+            "key_points": [
+                {"start_seconds": 0, "text": "Erster & wichtig"},
+                {"start_seconds": 75, "text": "Zweiter"},
+                {"start_seconds": 3725, "text": "Dritter"},
+                {"start_seconds": 4, "text": "Vierter"},
+                {"start_seconds": 600, "text": "Fünfter"},
+            ],
+        }
+    )
+    source.metadata["aaaaaaaaaaa"] = VideoMetadata(
+        "aaaaaaaaaaa", "Hello <World>", "A & Channel", 3800, "en"
+    )
+
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, summarizer, store)
+
+    assert result.status is ResultStatus.CREATED
+    title, body = store.digests["aaaaaaaaaaa"]
+    assert title == "Hello <World>"
+    watch = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+    in_order = [
+        "A &amp; Channel",
+        f'<a href="{watch}">',
+        "1:03:20",
+        "2026-12-02</div>",
+        "[aaaaaaaaaaa].md",
+        "Zusammenfassung &lt;eins&gt;.",
+        "Erster &amp; wichtig",
+    ]
+    positions = [body.index(part) for part in in_order]
+    assert positions == sorted(positions)
+    assert "2026-12-02 Hello World [aaaaaaaaaaa].md" in body
+    assert f'<a href="{watch}&amp;t=75s">01:15</a> Zweiter' in body
+    assert f'<a href="{watch}&amp;t=3725s">1:02:05</a> Dritter' in body
+    assert f'<a href="{watch}&amp;t=0s">00:00</a> Erster' in body
+
+
+def test_summarizer_receives_metadata_and_transcript_segments(tmp_path):
+    source, store = digest_for()
+    summarizer = FakeSummarizer()
+
+    run(source, [url("aaaaaaaaaaa")], tmp_path, summarizer, store)
+
+    [(metadata, segments)] = summarizer.calls
+    assert metadata.video_id == "aaaaaaaaaaa"
+    assert segments == [Segment(0, "Hi.")]
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "not an object",
+        {"key_points": good_output()["key_points"]},
+        {**good_output(), "summary": "  "},
+        {**good_output(), "key_points": "x"},
+        good_output(4),
+        good_output(11),
+        {**good_output(), "key_points": [{"start_seconds": 1}] * 5},
+        {**good_output(), "key_points": [{"start_seconds": "5", "text": "x"}] * 5},
+        {**good_output(), "key_points": [{"start_seconds": 1.5, "text": "x"}] * 5},
+        {**good_output(), "key_points": [{"start_seconds": -1, "text": "x"}] * 5},
+        {**good_output(), "key_points": [{"start_seconds": 601, "text": "x"}] * 5},
+        {**good_output(), "key_points": ["x"] * 5},
+    ],
+)
+def test_invalid_summarizer_output_fails_and_writes_nothing(tmp_path, output):
+    source, store = digest_for()
+
+    [result] = run(
+        source, [url("aaaaaaaaaaa")], tmp_path, FakeSummarizer(output), store
+    )
+
+    assert result.status is ResultStatus.FAILED
+    assert "invalid Summarizer output" in result.message
+    assert store.digests == {}
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_boundary_key_point_counts_and_times_are_valid(tmp_path):
+    source, store = digest_for()
+    output = good_output(10)
+    output["key_points"][-1]["start_seconds"] = 600  # exactly the duration
+
+    [result] = run(
+        source, [url("aaaaaaaaaaa")], tmp_path, FakeSummarizer(output), store
+    )
+
+    assert result.status is ResultStatus.CREATED
+
+
+def test_summarizer_failure_fails_and_writes_nothing(tmp_path):
+    source, store = digest_for()
+
+    [result] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        tmp_path,
+        FakeSummarizer(error="`claude` not found"),
+        store,
+    )
+
+    assert result.status is ResultStatus.FAILED
+    assert "`claude` not found" in result.message
+    assert store.digests == {}
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_digest_store_failure_writes_no_transcript_file(tmp_path):
+    source, _ = digest_for()
+    store = FakeDigestStore(error="Notes is not reachable")
+
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, store=store)
+
+    assert result.status is ResultStatus.FAILED
+    assert "Notes is not reachable" in result.message
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_digest_is_written_before_the_transcript_file(tmp_path):
+    source, _ = digest_for()
+    files_at_digest_time = []
+
+    class ObservingStore(FakeDigestStore):
+        def create(self, video_id, title, body_html):
+            files_at_digest_time.append(list(tmp_path.iterdir()))
+            super().create(video_id, title, body_html)
+
+    store = ObservingStore()
+
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, store=store)
+
+    assert result.status is ResultStatus.CREATED
+    assert files_at_digest_time == [[]]
+    assert len(list(tmp_path.iterdir())) == 1

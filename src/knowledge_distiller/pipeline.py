@@ -116,22 +116,13 @@ def _distill_one(
         return _failed(url, str(error))
 
     # Decided from the Video ID alone, before the VideoSource is touched.
-    existing = find_transcript_files(transcript_dir, video_id)
-    if existing and not options.force:
-        return VideoResult(
-            url,
-            ResultStatus.SKIPPED,
-            video_id,
-            f"already distilled, Transcript exists: {existing[0].name} "
-            "(use --force to regenerate)",
-        )
-    if existing and video_id in written_now:
-        return VideoResult(
-            url,
-            ResultStatus.SKIPPED,
-            video_id,
-            f"already distilled earlier in this run: {existing[0].name}",
-        )
+    try:
+        existing = _find_transcript_files(transcript_dir, video_id)
+    except OSError as error:
+        return _failed(url, f"could not read Transcript folder: {error}", video_id)
+    skipped = _skip_result(url, video_id, existing, options, written_now)
+    if skipped:
+        return skipped
 
     source = adapters.video_source
     try:
@@ -187,29 +178,73 @@ def _distill_one(
         )
     # Only now that the new Transcript is safely written, remove the files of
     # earlier runs (their name may differ if title or date changed).
-    try:
-        for old in existing:
-            if old != path:
-                old.unlink()
-    except OSError as error:
-        return _failed(
-            url,
-            f"Transcript written to {path}, but could not remove the old "
-            f"Transcript file: {error}",
-            video_id,
+    stuck = _replace_transcript_files(path, existing)
+    message = str(path)
+    if stuck:
+        names = ", ".join(old.name for old in stuck)
+        message += f" (warning: could not remove old Transcript file(s): {names})"
+    return VideoResult(url, ResultStatus.CREATED, video_id, message)
+
+
+def _skip_result(
+    url: str,
+    video_id: str,
+    existing: list[Path],
+    options: Options,
+    written_now: set[str],
+) -> VideoResult | None:
+    """A SKIPPED result if the Video must not be distilled now, else None.
+
+    A repeat within the batch is always skipped, even with --force; a Video
+    that is already distilled is skipped unless --force is given.
+    """
+    name = f": {existing[0].name}" if existing else ""
+    if video_id in written_now:
+        message = f"already distilled earlier in this run{name}"
+    elif existing and not options.force:
+        message = (
+            f"already distilled, Transcript exists{name} (use --force to regenerate)"
         )
-    return VideoResult(url, ResultStatus.CREATED, video_id, str(path))
+    else:
+        return None
+    return VideoResult(url, ResultStatus.SKIPPED, video_id, message)
 
 
-def find_transcript_files(transcript_dir: Path, video_id: str) -> list[Path]:
+def _replace_transcript_files(new_path: Path, old_files: list[Path]) -> list[Path]:
+    """Remove the Transcript files of earlier runs; return those that could
+    not be removed. All of them are tried."""
+    stuck = []
+    for old in old_files:
+        # Case-insensitive file systems (APFS, iCloud Drive) treat a name that
+        # differs only in case as the file just written: never delete it.
+        if old.name.casefold() == new_path.name.casefold():
+            continue
+        try:
+            old.unlink()
+        except OSError:
+            stuck.append(old)
+    return stuck
+
+
+_ICLOUD_PLACEHOLDER_SUFFIX = ".icloud"
+
+
+def _find_transcript_files(transcript_dir: Path, video_id: str) -> list[Path]:
     """Transcript files of the Video: names ending in `[<video-id>].md`,
-    matched case-sensitively. Partial `.tmp` files do not match."""
+    matched case-sensitively, including iCloud placeholders of evicted files
+    (`.<name>.icloud`). Partial `.tmp` files do not match. Raises OSError if
+    the folder cannot be read."""
     if not transcript_dir.is_dir():
         return []
     suffix = f"[{video_id}].md"
-    return sorted(
-        p for p in transcript_dir.iterdir() if p.is_file() and p.name.endswith(suffix)
-    )
+    placeholder_suffix = suffix + _ICLOUD_PLACEHOLDER_SUFFIX
+    found = []
+    for p in transcript_dir.iterdir():
+        is_placeholder = p.name.startswith(".") and p.name.endswith(placeholder_suffix)
+        if (p.name.endswith(suffix) or is_placeholder) and p.is_file():
+            found.append(p)
+    # Real files first, so messages name a file the user can open.
+    return sorted(found, key=lambda p: (p.name.endswith(".icloud"), p.name))
 
 
 class TranscriptDirError(Exception):

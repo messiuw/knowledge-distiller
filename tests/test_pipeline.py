@@ -1,4 +1,5 @@
 from datetime import date
+from pathlib import Path
 
 import pytest
 from fakes import FakeDigestStore, FakeSummarizer, FakeTranscriber, good_output
@@ -893,3 +894,142 @@ def test_same_video_twice_in_a_batch_with_force_is_regenerated_only_once(tmp_pat
     assert [r.status for r in results] == [ResultStatus.CREATED, ResultStatus.SKIPPED]
     assert len(summarizer.calls) == 1
     assert len(store.notes) == 1
+
+
+def test_force_with_case_only_title_change_keeps_the_new_transcript(tmp_path):
+    # On a case-insensitive file system (APFS, iCloud Drive) both names are the
+    # same file. Here (case-sensitive) both files exist; what is asserted is
+    # that the freshly written Transcript is never deleted, i.e. the case-only
+    # difference is not treated as an "old" file to remove.
+    store = distill_once(tmp_path, title="hello world")
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", title="Hello World", captions=[Segment(0, "New text.")])
+
+    [result] = run(
+        source, [url("aaaaaaaaaaa")], tmp_path, store=store, options=Options(force=True)
+    )
+
+    assert result.status is ResultStatus.CREATED
+    new = tmp_path / "2026-12-02 Hello World [aaaaaaaaaaa].md"
+    assert "New text." in new.read_text(encoding="utf-8")
+
+
+def test_unreadable_transcript_folder_fails_the_video_not_the_batch(
+    tmp_path, monkeypatch
+):
+    source, store = digest_for()
+
+    def deny(self):
+        raise PermissionError("Operation not permitted")
+
+    monkeypatch.setattr(Path, "iterdir", deny)
+
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, store=store)
+
+    assert result.status is ResultStatus.FAILED
+    assert "could not read Transcript folder" in result.message
+    assert "Operation not permitted" in result.message
+    assert store.notes == []
+
+
+def test_icloud_placeholder_counts_as_distilled(tmp_path):
+    (tmp_path / ".2026-12-01 Title [aaaaaaaaaaa].md.icloud").write_text("stub")
+
+    [result] = distill(
+        [url("aaaaaaaaaaa")],
+        Options(),
+        Adapters(
+            ForbiddenVideoSource(),
+            FakeSummarizer(),
+            FakeDigestStore(),
+            FakeTranscriber(),
+        ),
+        transcript_dir=tmp_path,
+        today=TODAY,
+    )
+
+    assert result.status is ResultStatus.SKIPPED
+
+
+def test_force_removes_icloud_placeholders_of_the_video(tmp_path):
+    placeholder = tmp_path / ".2026-12-01 Title [aaaaaaaaaaa].md.icloud"
+    placeholder.write_text("stub")
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "New text.")])
+
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, options=Options(force=True))
+
+    assert result.status is ResultStatus.CREATED
+    assert [f.name for f in tmp_path.iterdir()] == [
+        "2026-12-02 A Title [aaaaaaaaaaa].md"
+    ]
+
+
+def test_force_where_digest_store_fails_keeps_old_transcript_and_digest(tmp_path):
+    store = distill_once(tmp_path)
+    before, notes_before = snapshot(tmp_path), list(store.notes)
+    store.error = "Notes is not reachable"
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", title="New Title", captions=[Segment(0, "New text.")])
+
+    [result] = run(
+        source, [url("aaaaaaaaaaa")], tmp_path, store=store, options=Options(force=True)
+    )
+
+    assert result.status is ResultStatus.FAILED
+    assert "Notes is not reachable" in result.message
+    assert snapshot(tmp_path) == before
+    assert store.notes == notes_before
+
+
+def test_force_where_transcript_write_fails_says_to_rerun_with_force(tmp_path):
+    distill_once(tmp_path, title="Old Title")
+    old = "2026-12-02 Old Title [aaaaaaaaaaa].md"
+    (tmp_path / "2026-12-02 New Title [aaaaaaaaaaa].md").mkdir()
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", title="New Title", captions=[Segment(0, "New text.")])
+
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path, options=Options(force=True))
+
+    assert result.status is ResultStatus.FAILED
+    assert "could not write Transcript" in result.message
+    assert "with --force" in result.message
+    assert (tmp_path / old).is_file()
+
+
+def test_old_transcript_removal_failure_is_a_warning_and_tries_all_files(
+    tmp_path, monkeypatch
+):
+    stuck = tmp_path / "2026-11-01 Stuck [aaaaaaaaaaa].md"
+    removable = tmp_path / "2026-11-02 Removable [aaaaaaaaaaa].md"
+    stuck.write_text("old")
+    removable.write_text("old")
+    original_unlink = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        if self == stuck:
+            raise PermissionError("locked")
+        original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "New text.")])
+    summarizer = FakeSummarizer()
+
+    results = run(
+        source,
+        [url("aaaaaaaaaaa"), "https://youtu.be/aaaaaaaaaaa"],
+        tmp_path,
+        summarizer=summarizer,
+        options=Options(force=True),
+    )
+
+    assert results[0].status is ResultStatus.CREATED
+    assert "warning" in results[0].message
+    assert stuck.name in results[0].message
+    assert removable.name not in results[0].message
+    assert not removable.exists()
+    assert (tmp_path / "2026-12-02 A Title [aaaaaaaaaaa].md").is_file()
+    # The repeated URL in the batch is not redone.
+    assert results[1].status is ResultStatus.SKIPPED
+    assert len(summarizer.calls) == 1

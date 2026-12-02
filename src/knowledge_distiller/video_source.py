@@ -1,12 +1,11 @@
 """VideoSource adapter: narrow interface plus the yt-dlp implementation."""
 
 import json
-import urllib.request
 from typing import Any, Protocol
 
 import yt_dlp
 
-from knowledge_distiller.models import Segment, VideoMetadata
+from knowledge_distiller.models import CaptionTrack, Segment, VideoMetadata
 
 
 class VideoSourceError(Exception):
@@ -14,45 +13,85 @@ class VideoSourceError(Exception):
 
 
 class VideoSource(Protocol):
+    """Reports what a Video offers; the pipeline decides what to use."""
+
     def get_metadata(self, video_id: str) -> VideoMetadata:
-        """Resolve the metadata of a Video. Raises VideoSourceError."""
+        """Resolve the metadata of a Video, including its original language
+        (None if it cannot be determined). Raises VideoSourceError."""
         ...
 
-    def get_manual_captions(self, video_id: str) -> list[Segment] | None:
-        """Manual captions in the Video's original language, or None.
+    def list_caption_tracks(self, video_id: str) -> list[CaptionTrack]:
+        """All caption tracks of the Video: manual, auto-generated, translated.
 
-        Auto-generated and translated captions are never returned.
+        Raises VideoSourceError.
         """
         ...
 
+    def get_caption_segments(self, video_id: str, track: CaptionTrack) -> list[Segment]:
+        """Download one track. Raises VideoSourceError if it cannot be read."""
+        ...
 
-def _same_language(a: str, b: str) -> bool:
-    return a.lower().split("-")[0] == b.lower().split("-")[0]
+
+class _QuietLogger:
+    """Keeps yt-dlp from printing; errors reach the user via VideoSourceError."""
+
+    def debug(self, message: str) -> None:
+        pass
+
+    def warning(self, message: str) -> None:
+        pass
+
+    def error(self, message: str) -> None:
+        pass
 
 
-def pick_manual_caption_url(info: dict[str, Any]) -> str | None:
-    """Find the json3 URL of the manual caption track in the original language.
+_YDL_OPTIONS: dict[str, Any] = {
+    "logger": _QuietLogger(),
+    "skip_download": True,
+    # Metadata must not depend on a downloadable format being available.
+    "ignore_no_formats_error": True,
+}
 
-    yt-dlp lists manual captions under `subtitles` and auto-generated ones
-    under `automatic_captions`; only the former is consulted.
+
+def _original_language(info: dict[str, Any]) -> str | None:
+    """Determine the spoken language of the Video.
+
+    yt-dlp's YouTube extractor marks the original auto-caption track as
+    `<lang>-orig`; failing that, the audio format with the highest
+    `language_preference` is the original; last resort is `info["language"]`.
     """
-    language = info.get("language")
-    if not language:
-        return None
-    for track_language, formats in (info.get("subtitles") or {}).items():
-        if not _same_language(track_language, language):
-            continue
-        for fmt in formats:
-            if fmt.get("ext") == "json3" and fmt.get("url"):
-                return fmt["url"]
-    return None
+    for key in info.get("automatic_captions") or {}:
+        if key.endswith("-orig"):
+            return key.removesuffix("-orig")
+
+    candidates = [f for f in info.get("formats") or [] if f.get("language")]
+    if candidates:
+        best = max(f.get("language_preference") or 0 for f in candidates)
+        languages = {
+            f["language"]
+            for f in candidates
+            if (f.get("language_preference") or 0) == best
+        }
+        # Equal preference for several languages tells us nothing.
+        if len(languages) == 1:
+            return languages.pop()
+
+    return info.get("language") or None
 
 
-def parse_json3(raw: str) -> list[Segment]:
+def _parse_json3(raw: bytes) -> list[Segment]:
     """Parse a YouTube json3 caption document into timestamped segments."""
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except ValueError as error:  # includes UnicodeDecodeError
+        raise VideoSourceError(
+            f"caption download is not valid JSON: {error}"
+        ) from error
+    if not isinstance(document, dict):
+        raise VideoSourceError("caption download has an unexpected structure")
     segments = []
-    for event in json.loads(raw).get("events", []):
-        text = "".join(seg.get("utf8", "") for seg in event.get("segs", []))
+    for event in document.get("events") or []:
+        text = "".join(seg.get("utf8", "") for seg in event.get("segs") or [])
         text = " ".join(text.split())
         if text:
             segments.append(Segment(event.get("tStartMs", 0) / 1000, text))
@@ -67,14 +106,19 @@ class YtDlpVideoSource:
 
     def _info(self, video_id: str) -> dict[str, Any]:
         if video_id not in self._info_cache:
-            options = {"quiet": True, "no_warnings": True, "skip_download": True}
             try:
-                with yt_dlp.YoutubeDL(options) as ydl:
+                with yt_dlp.YoutubeDL(_YDL_OPTIONS) as ydl:
+                    # process=False skips format selection, which can fail
+                    # and would otherwise break metadata extraction.
                     info = ydl.extract_info(
-                        f"https://www.youtube.com/watch?v={video_id}", download=False
+                        f"https://www.youtube.com/watch?v={video_id}",
+                        download=False,
+                        process=False,
                     )
             except yt_dlp.utils.DownloadError as error:
                 raise VideoSourceError(str(error)) from error
+            if not isinstance(info, dict):
+                raise VideoSourceError("yt-dlp returned no information")
             self._info_cache[video_id] = info
         return self._info_cache[video_id]
 
@@ -85,15 +129,36 @@ class YtDlpVideoSource:
             title=info.get("title") or video_id,
             channel=info.get("channel") or info.get("uploader") or "unknown",
             duration_seconds=int(info.get("duration") or 0),
-            original_language=info.get("language"),
+            original_language=_original_language(info),
         )
 
-    def get_manual_captions(self, video_id: str) -> list[Segment] | None:
-        url = pick_manual_caption_url(self._info(video_id))
+    def list_caption_tracks(self, video_id: str) -> list[CaptionTrack]:
+        info = self._info(video_id)
+        manual = [CaptionTrack(lang, True) for lang in info.get("subtitles") or {}]
+        auto = [
+            CaptionTrack(lang, False) for lang in info.get("automatic_captions") or {}
+        ]
+        return manual + auto
+
+    def get_caption_segments(self, video_id: str, track: CaptionTrack) -> list[Segment]:
+        info = self._info(video_id)
+        section = "subtitles" if track.is_manual else "automatic_captions"
+        formats = (info.get(section) or {}).get(track.language) or []
+        url = next(
+            (f["url"] for f in formats if f.get("ext") == "json3" and f.get("url")),
+            None,
+        )
         if url is None:
-            return None
+            raise VideoSourceError(
+                f"caption track {track.language!r} has no json3 format"
+            )
         try:
-            with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310
-                return parse_json3(response.read().decode("utf-8"))
-        except (OSError, ValueError) as error:
+            # Fetch through yt-dlp so its headers, cookies and networking
+            # stack apply.
+            with yt_dlp.YoutubeDL(_YDL_OPTIONS) as ydl:
+                body = ydl.urlopen(url).read()
+        except (yt_dlp.utils.YoutubeDLError, OSError) as error:
             raise VideoSourceError(f"could not download captions: {error}") from error
+        if not body.strip():
+            raise VideoSourceError("caption download was empty")
+        return _parse_json3(body)

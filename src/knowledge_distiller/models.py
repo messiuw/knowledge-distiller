@@ -14,6 +14,17 @@ class VideoMetadata:
 
 
 @dataclass(frozen=True)
+class CaptionTrack:
+    """One caption track a Video offers.
+
+    `is_manual` is False for auto-generated and machine-translated tracks.
+    """
+
+    language: str
+    is_manual: bool
+
+
+@dataclass(frozen=True)
 class Segment:
     """One timestamped piece of spoken text."""
 

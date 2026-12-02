@@ -17,8 +17,14 @@ def extract_video_id(url: str) -> str:
     text = url.strip()
     if "://" not in text:
         text = "https://" + text
-    parsed = urlparse(text)
-    host = (parsed.hostname or "").lower().removeprefix("www.")
+    try:
+        parsed = urlparse(text)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        parsed.port  # noqa: B018 - raises ValueError for a malformed port
+    except ValueError as error:
+        raise InvalidVideoUrl(f"malformed URL: {url!r} ({error})") from error
+    if parsed.scheme not in ("http", "https"):
+        raise InvalidVideoUrl(f"not an http(s) URL: {url!r}")
     segments = [s for s in parsed.path.split("/") if s]
 
     candidate: str | None = None

@@ -45,3 +45,17 @@ def test_extracts_video_id_from_every_url_form(url):
 def test_rejects_invalid_or_non_youtube_urls(url):
     with pytest.raises(InvalidVideoUrl):
         extract_video_id(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://youtube.com:abc/watch?v=dQw4w9WgXcQ",
+        "ftp://youtube.com/watch?v=dQw4w9WgXcQ",
+        "file://youtube.com/watch?v=dQw4w9WgXcQ",
+    ],
+)
+def test_malformed_urls_and_other_schemes_raise_invalid_video_url(url):
+    with pytest.raises(InvalidVideoUrl):
+        extract_video_id(url)

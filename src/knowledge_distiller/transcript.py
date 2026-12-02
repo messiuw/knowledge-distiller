@@ -7,9 +7,12 @@ from knowledge_distiller.models import Segment, VideoMetadata
 
 _PARAGRAPH_TARGET_SECONDS = 30
 _PARAGRAPH_MAX_SECONDS = 60
-_SENTENCE_END = (".", "!", "?", "…")
+# Sentence-ending punctuation, optionally followed by closing quotes/brackets.
+_SENTENCE_END = re.compile(r"[.!?…][\"'”’»)\]]*$")
 _FORBIDDEN_IN_FILE_NAMES = re.compile(r'[\x00-\x1f/\\:*?"<>|]')
-_MAX_TITLE_LENGTH = 120
+# APFS allows 255 UTF-8 bytes per file name; leave room for the date, the
+# Video ID, ".md" and the ".tmp" suffix of the atomic write.
+_MAX_TITLE_BYTES = 200
 
 
 def format_timestamp(seconds: float) -> str:
@@ -36,7 +39,7 @@ def group_into_paragraphs(segments: list[Segment]) -> list[tuple[float, str]]:
             start = segment.start_seconds
         parts.append(segment.text)
         span = segment.start_seconds - start
-        at_sentence_end = segment.text.endswith(_SENTENCE_END)
+        at_sentence_end = _SENTENCE_END.search(segment.text) is not None
         if span >= _PARAGRAPH_MAX_SECONDS or (
             span >= _PARAGRAPH_TARGET_SECONDS and at_sentence_end
         ):
@@ -50,7 +53,10 @@ def group_into_paragraphs(segments: list[Segment]) -> list[tuple[float, str]]:
 def sanitize_title(title: str) -> str:
     cleaned = _FORBIDDEN_IN_FILE_NAMES.sub(" ", title)
     cleaned = " ".join(cleaned.split()).strip(". ")
-    return cleaned[:_MAX_TITLE_LENGTH].strip(". ") or "untitled"
+    truncated = cleaned.encode("utf-8")[:_MAX_TITLE_BYTES]
+    # Dropping an incomplete trailing character keeps the cut on a boundary.
+    cleaned = truncated.decode("utf-8", errors="ignore")
+    return cleaned.strip(". ") or "untitled"
 
 
 def transcript_file_name(metadata: VideoMetadata, today: date) -> str:

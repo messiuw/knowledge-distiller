@@ -5,8 +5,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from knowledge_distiller.models import ResultStatus
-from knowledge_distiller.pipeline import distill
+from knowledge_distiller.models import ResultStatus, VideoResult
+from knowledge_distiller.pipeline import Adapters, Options, distill
 from knowledge_distiller.video_source import YtDlpVideoSource
 
 DEFAULT_TRANSCRIPT_DIR = (
@@ -16,7 +16,21 @@ DEFAULT_TRANSCRIPT_DIR = (
 )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _print_result(result: VideoResult) -> None:
+    label = result.video_id or result.url
+    stream = sys.stderr if result.status is ResultStatus.FAILED else sys.stdout
+    print(f"{result.status.value}: {label}: {result.message}", file=stream, flush=True)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    adapters: Adapters | None = None,
+    transcript_dir: Path = DEFAULT_TRANSCRIPT_DIR,
+) -> int:
+    """Run the CLI and return the exit code: 1 if any Video failed, else 0.
+
+    `adapters` and `transcript_dir` are injectable for tests.
+    """
     parser = argparse.ArgumentParser(
         prog="distill", description="Distill YouTube Videos into Transcript files."
     )
@@ -25,12 +39,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     results = distill(
         args.urls,
-        video_source=YtDlpVideoSource(),
-        transcript_dir=DEFAULT_TRANSCRIPT_DIR,
+        Options(),
+        adapters or Adapters(video_source=YtDlpVideoSource()),
+        transcript_dir=transcript_dir,
+        on_result=_print_result,
     )
-    for result in results:
-        label = result.video_id or result.url
-        print(f"{result.status.value}: {label}: {result.message}")
     failed = any(r.status is ResultStatus.FAILED for r in results)
     return 1 if failed else 0
 

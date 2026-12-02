@@ -4,7 +4,8 @@ import subprocess
 
 from knowledge_distiller.pipeline import Digest, DigestStoreError
 
-TIMEOUT_SECONDS = 120
+# Generous, so the first-run macOS automation prompt for Notes can be answered.
+TIMEOUT_SECONDS = 600
 
 # Values are passed as arguments, never interpolated into the script.
 _CREATE_NOTE = """\

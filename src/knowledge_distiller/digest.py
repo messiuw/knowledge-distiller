@@ -1,4 +1,4 @@
-"""The Digest: Summary and Key Points parsed from Summarizer output and rendered as Notes HTML."""
+"""The Digest: Summary and Key Points parsed from Summarizer output and rendered as HTML."""
 
 import json
 import re
@@ -21,7 +21,9 @@ class KeyPoint:
 
 
 @dataclass(frozen=True)
-class Summary:
+class SummarizerResult:
+    """The Summary and Key Points a Summarizer produced for one Video."""
+
     summary: str
     key_points: list[KeyPoint]
 
@@ -37,10 +39,10 @@ class DigestHeader:
 
 
 class InvalidSummaryError(ValueError):
-    """Raised when Summarizer output does not hold a usable Summary and Key Points."""
+    """Raised when Summarizer output does not hold a usable SummarizerResult and Key Points."""
 
 
-def parse_summary(output: str, duration_seconds: int) -> Summary:
+def parse_summarizer_output(output: str, duration_seconds: int) -> SummarizerResult:
     """Parse the JSON object in Summarizer output, tolerating surrounding prose or code fences."""
     start, end = output.find("{"), output.rfind("}")
     if start == -1 or end < start:
@@ -62,7 +64,7 @@ def parse_summary(output: str, duration_seconds: int) -> Summary:
         raise InvalidSummaryError(
             f"expected {MIN_KEY_POINTS} to {MAX_KEY_POINTS} key points, got {len(points)}"
         )
-    return Summary(
+    return SummarizerResult(
         summary=summary.strip(),
         key_points=[_parse_key_point(point, duration_seconds) for point in points],
     )
@@ -82,22 +84,22 @@ def _parse_key_point(point: object, duration_seconds: int) -> KeyPoint:
     return KeyPoint(start_seconds, text.strip())
 
 
-def render_digest_html(header: DigestHeader, summary: Summary) -> str:
+def render_digest_html(header: DigestHeader, result: SummarizerResult) -> str:
     url = f"https://www.youtube.com/watch?v={header.video_id}"
     key_points = "".join(
         f'<li><a href="{escape(url)}&amp;t={point.start_seconds}s">'
-        f"{format_timestamp(point.start_seconds)}</a> {escape(point.text)}</li>"
-        for point in summary.key_points
+        f"[{format_timestamp(point.start_seconds)}]</a> {escape(point.text)}</li>"
+        for point in result.key_points
     )
     return (
         f"<h1>{escape(header.title)}</h1>"
         f"<div>Kanal: {escape(header.channel)}</div>"
         f'<div>Video: <a href="{escape(url)}">{escape(url)}</a></div>'
-        f"<div>Dauer: {format_timestamp(header.duration_seconds).strip('[]')}</div>"
+        f"<div>Dauer: {format_timestamp(header.duration_seconds)}</div>"
         f"<div>Verarbeitet: {header.processed_on.isoformat()}</div>"
         f"<div>Transcript: {escape(header.transcript_file_name)}</div>"
         "<h2>Zusammenfassung</h2>"
-        f"<div>{escape(summary.summary)}</div>"
+        f"<div>{escape(result.summary)}</div>"
         "<h2>Kernaussagen</h2>"
         f"<ul>{key_points}</ul>"
     )

@@ -1,5 +1,7 @@
 """The Distill pipeline: turns Video URLs into Digests and Transcript files."""
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
@@ -9,7 +11,7 @@ from typing import Protocol
 from knowledge_distiller.digest import (
     DigestHeader,
     InvalidSummaryError,
-    parse_summary,
+    parse_summarizer_output,
     render_digest_html,
 )
 from knowledge_distiller.transcript import (
@@ -156,7 +158,7 @@ class _Run:
         except SummarizerError as error:
             return _failed(url, video_id, f"Summarization failed: {error}")
         try:
-            summary = parse_summary(output, metadata.duration_seconds)
+            result = parse_summarizer_output(output, metadata.duration_seconds)
         except InvalidSummaryError as error:
             return _failed(url, video_id, f"Invalid Summarizer output: {error}")
         html = render_digest_html(
@@ -168,16 +170,17 @@ class _Run:
                 processed_on=self.today,
                 transcript_file_name=file_name,
             ),
-            summary,
+            result,
         )
-        try:
-            self.digest_store.create(Digest(video_id=video_id, title=metadata.title, html=html))
-        except DigestStoreError as error:
-            return _failed(url, video_id, f"Could not write Digest: {error}")
-
+        digest = Digest(video_id=video_id, title=metadata.title, html=html)
         path = self.transcript_dir / file_name
         try:
-            _write_atomically(path, transcript)
+            with _staged_file(path, transcript) as commit_transcript_file:
+                try:
+                    self.digest_store.create(digest)
+                except DigestStoreError as error:
+                    return _failed(url, video_id, f"Could not write Digest: {error}")
+                commit_transcript_file()
         except OSError as error:
             return _failed(url, video_id, f"Could not write Transcript file: {error}")
         return VideoResult(url, VideoStatus.CREATED, video_id=video_id, transcript_file=path)
@@ -205,12 +208,14 @@ def _primary_subtag(language: str) -> str:
     return language.lower().split("-")[0]
 
 
-def _write_atomically(path: Path, content: str) -> None:
-    """Write via a hidden partial file so the Transcript folder never holds a half-written file."""
+@contextmanager
+def _staged_file(path: Path, content: str) -> Iterator[Callable[[], Path]]:
+    """Write content under a hidden name next to path. It only becomes path when the yielded
+    commit is called, so the Transcript file appears after the Digest and never half-written."""
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f".{path.name}.partial")
     try:
         partial.write_text(content, encoding="utf-8")
-        partial.replace(path)
+        yield lambda: partial.replace(path)
     finally:
         partial.unlink(missing_ok=True)

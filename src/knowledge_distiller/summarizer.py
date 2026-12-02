@@ -27,7 +27,9 @@ _SCHEMA = {
     "required": ["summary", "key_points"],
 }
 
-_INSTRUCTIONS = f"""\
+
+def _prompt(metadata: VideoMetadata, transcript: str) -> str:
+    return f"""\
 Du erhältst das Transcript eines YouTube-Videos als Markdown. Jeder Absatz beginnt mit einem
 Zeitstempel im Format [mm:ss] oder [h:mm:ss].
 
@@ -40,15 +42,14 @@ Erstelle daraus, immer auf Deutsch, unabhängig von der Sprache des Videos:
 
 Antworte ausschließlich mit dem JSON-Objekt.
 
-Video: {{title}}
-Kanal: {{channel}}
+Video: {metadata.title}
+Kanal: {metadata.channel}
 
-"""
+{transcript}"""
 
 
 class ClaudeSummarizer:
     def summarize(self, metadata: VideoMetadata, transcript: str) -> str:
-        prompt = _INSTRUCTIONS.format(title=metadata.title, channel=metadata.channel) + transcript
         command = [
             "claude",
             "-p",
@@ -64,7 +65,7 @@ class ClaudeSummarizer:
             try:
                 completed = subprocess.run(
                     command,
-                    input=prompt,
+                    input=_prompt(metadata, transcript),
                     capture_output=True,
                     text=True,
                     cwd=neutral_cwd,

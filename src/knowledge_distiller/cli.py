@@ -67,11 +67,17 @@ def main(
         action="store_true",
         help="always transcribe the audio with Whisper, even if captions exist",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="regenerate Videos that are already distilled (replaces Digest and "
+        "Transcript instead of skipping)",
+    )
     args = parser.parse_args(argv)
 
     results = distill(
         args.urls,
-        Options(transcribe=args.transcribe),
+        Options(transcribe=args.transcribe, force=args.force),
         adapters or _real_adapters(),
         transcript_dir=transcript_dir,
         on_result=_print_result,

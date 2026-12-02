@@ -392,11 +392,11 @@ def test_progress_says_why_whisper_was_chosen(tmp_path):
             Options(),
         ),
     }
-    for expected, (video, options) in cases.items():
+    for number, (expected, (video, options)) in enumerate(cases.items()):
         source = FakeVideoSource()
         source.add("aaaaaaaaaaa", **video)
 
-        steps = progress_steps(source, tmp_path / "t", options=options)
+        steps = progress_steps(source, tmp_path / str(number), options=options)
 
         assert expected in steps
 
@@ -716,3 +716,180 @@ def test_empty_title_falls_back_to_the_video_id_for_the_note(tmp_path):
 
     title, _ = store.digests["aaaaaaaaaaa"]
     assert title == "aaaaaaaaaaa"
+
+
+class ForbiddenVideoSource:
+    """Fails the test on any use."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"VideoSource.{name} must not be used")
+
+
+def snapshot(directory):
+    return {p.name: p.read_text(encoding="utf-8") for p in directory.iterdir()}
+
+
+def distill_once(tmp_path, video_id="aaaaaaaaaaa", **kwargs):
+    """Distill a Video once and return the store holding its Digest."""
+    source = FakeVideoSource()
+    source.add(video_id, captions=[Segment(0, "Old text.")], **kwargs)
+    store = FakeDigestStore()
+    run(source, [url(video_id)], tmp_path, store=store)
+    return store
+
+
+def test_distilled_video_is_skipped_without_touching_any_adapter(tmp_path):
+    store = distill_once(tmp_path)
+    before = snapshot(tmp_path)
+    notes_before = list(store.notes)
+    summarizer, transcriber = FakeSummarizer(), FakeTranscriber()
+
+    [result] = distill(
+        [url("aaaaaaaaaaa")],
+        Options(),
+        Adapters(ForbiddenVideoSource(), summarizer, store, transcriber),
+        transcript_dir=tmp_path,
+        today=TODAY,
+    )
+
+    assert result.status is ResultStatus.SKIPPED
+    assert result.video_id == "aaaaaaaaaaa"
+    assert "2026-12-02 A Title [aaaaaaaaaaa].md" in result.message
+    assert summarizer.calls == [] and transcriber.audio_files == []
+    assert store.notes == notes_before
+    assert snapshot(tmp_path) == before
+
+
+def test_skip_works_for_every_url_form(tmp_path):
+    distill_once(tmp_path)
+
+    results = distill(
+        [
+            "https://youtu.be/aaaaaaaaaaa?t=5",
+            "https://www.youtube.com/shorts/aaaaaaaaaaa",
+        ],
+        Options(),
+        Adapters(
+            ForbiddenVideoSource(),
+            FakeSummarizer(),
+            FakeDigestStore(),
+            FakeTranscriber(),
+        ),
+        transcript_dir=tmp_path,
+        today=TODAY,
+    )
+
+    assert [r.status for r in results] == [ResultStatus.SKIPPED] * 2
+
+
+def test_video_id_match_is_case_sensitive_and_ignores_partial_files(tmp_path):
+    (tmp_path / "2026-01-01 X [AAAAAAAAAAA].md").write_text("other video")
+    (tmp_path / "2026-01-01 X [aaaaaaaaaaa].md.tmp").write_text("partial")
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "Text.")])
+
+    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path)
+
+    assert result.status is ResultStatus.CREATED
+
+
+def test_force_replaces_digest_and_transcript(tmp_path):
+    store = distill_once(tmp_path)
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "New text.")])
+
+    [result] = run(
+        source, [url("aaaaaaaaaaa")], tmp_path, store=store, options=Options(force=True)
+    )
+
+    assert result.status is ResultStatus.CREATED
+    assert len(store.notes) == 1
+    [file] = tmp_path.iterdir()
+    assert "New text." in file.read_text(encoding="utf-8")
+    assert "Old text." not in file.read_text(encoding="utf-8")
+
+
+def test_force_with_changed_title_removes_the_old_transcript_file(tmp_path):
+    store = distill_once(tmp_path, title="Old Title")
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", title="New Title", captions=[Segment(0, "New text.")])
+
+    run(
+        source, [url("aaaaaaaaaaa")], tmp_path, store=store, options=Options(force=True)
+    )
+
+    [file] = tmp_path.iterdir()
+    assert file.name == "2026-12-02 New Title [aaaaaaaaaaa].md"
+    assert len(store.notes) == 1
+
+
+def test_force_keeps_other_videos_files(tmp_path):
+    distill_once(tmp_path, video_id="bbbbbbbbbbb")
+    store = distill_once(tmp_path)
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", title="New", captions=[Segment(0, "x")])
+
+    run(
+        source, [url("aaaaaaaaaaa")], tmp_path, store=store, options=Options(force=True)
+    )
+
+    assert sorted(snapshot(tmp_path)) == [
+        "2026-12-02 A Title [bbbbbbbbbbb].md",
+        "2026-12-02 New [aaaaaaaaaaa].md",
+    ]
+
+
+def test_force_where_summarizer_fails_keeps_old_transcript_and_digest(tmp_path):
+    store = distill_once(tmp_path)
+    before, notes_before = snapshot(tmp_path), list(store.notes)
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", title="New Title", captions=[Segment(0, "New text.")])
+
+    [result] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        tmp_path,
+        summarizer=FakeSummarizer(error="boom"),
+        store=store,
+        options=Options(force=True),
+    )
+
+    assert result.status is ResultStatus.FAILED
+    assert snapshot(tmp_path) == before
+    assert store.notes == notes_before
+
+
+def test_same_video_twice_in_a_batch_is_skipped_the_second_time(tmp_path):
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "Text.")])
+    store = FakeDigestStore()
+
+    results = run(
+        source,
+        [url("aaaaaaaaaaa"), "https://youtu.be/aaaaaaaaaaa"],
+        tmp_path,
+        store=store,
+    )
+
+    assert [r.status for r in results] == [ResultStatus.CREATED, ResultStatus.SKIPPED]
+    assert len(store.notes) == 1
+
+
+def test_same_video_twice_in_a_batch_with_force_is_regenerated_only_once(tmp_path):
+    store = distill_once(tmp_path)
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "New text.")])
+    summarizer = FakeSummarizer()
+
+    results = run(
+        source,
+        [url("aaaaaaaaaaa"), "https://youtu.be/aaaaaaaaaaa"],
+        tmp_path,
+        summarizer=summarizer,
+        store=store,
+        options=Options(force=True),
+    )
+
+    assert [r.status for r in results] == [ResultStatus.CREATED, ResultStatus.SKIPPED]
+    assert len(summarizer.calls) == 1
+    assert len(store.notes) == 1

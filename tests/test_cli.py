@@ -73,3 +73,21 @@ def test_progress_lines_go_to_stderr_prefixed_with_the_video_id(tmp_path, capsys
     captured = capsys.readouterr()
     assert "aaaaaaaaaaa: downloading audio…" in captured.err
     assert "downloading audio" not in captured.out
+
+
+def test_skipped_video_exits_zero_and_force_regenerates(tmp_path, capsys):
+    assert run(["https://youtu.be/aaaaaaaaaaa"], tmp_path) == 0
+    capsys.readouterr()
+
+    code = run(["https://youtu.be/aaaaaaaaaaa"], tmp_path)
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert captured.out.startswith("skipped: aaaaaaaaaaa: ")
+    assert "--force" in captured.out
+
+    code = run(["--force", "https://youtu.be/aaaaaaaaaaa"], tmp_path)
+
+    assert code == 0
+    assert capsys.readouterr().out.startswith("created: aaaaaaaaaaa")
+    assert len(list(tmp_path.iterdir())) == 1

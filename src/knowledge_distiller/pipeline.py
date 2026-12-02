@@ -35,6 +35,8 @@ class Options:
 
     # Use Whisper even if suitable captions exist.
     transcribe: bool = False
+    # Regenerate Videos that are already distilled instead of skipping them.
+    force: bool = False
 
 
 @dataclass(frozen=True)
@@ -66,8 +68,15 @@ def distill(
     today = today or date.today()
     progress = on_progress or (lambda url, step: None)
     results = []
+    # Videos written during this run: even with --force, a Video submitted
+    # twice in one batch (e.g. in two URL forms) is only regenerated once.
+    written_now: set[str] = set()
     for url in urls:
-        result = _distill_one(url, options, adapters, transcript_dir, today, progress)
+        result = _distill_one(
+            url, options, adapters, transcript_dir, today, progress, written_now
+        )
+        if result.status is ResultStatus.CREATED and result.video_id:
+            written_now.add(result.video_id)
         results.append(result)
         if on_result:
             on_result(result)
@@ -99,11 +108,30 @@ def _distill_one(
     transcript_dir: Path,
     today: date,
     progress: Callable[[str, str], None],
+    written_now: set[str],
 ) -> VideoResult:
     try:
         video_id = extract_video_id(url)
     except InvalidVideoUrl as error:
         return _failed(url, str(error))
+
+    # Decided from the Video ID alone, before the VideoSource is touched.
+    existing = find_transcript_files(transcript_dir, video_id)
+    if existing and not options.force:
+        return VideoResult(
+            url,
+            ResultStatus.SKIPPED,
+            video_id,
+            f"already distilled, Transcript exists: {existing[0].name} "
+            "(use --force to regenerate)",
+        )
+    if existing and video_id in written_now:
+        return VideoResult(
+            url,
+            ResultStatus.SKIPPED,
+            video_id,
+            f"already distilled earlier in this run: {existing[0].name}",
+        )
 
     source = adapters.video_source
     try:
@@ -153,10 +181,35 @@ def _distill_one(
         return _failed(
             url,
             f"could not write Transcript: {error}; the Digest was already "
-            "written and is replaced when you run the Video again",
+            "written and is replaced when you run the Video again"
+            + (" with --force" if existing else ""),
+            video_id,
+        )
+    # Only now that the new Transcript is safely written, remove the files of
+    # earlier runs (their name may differ if title or date changed).
+    try:
+        for old in existing:
+            if old != path:
+                old.unlink()
+    except OSError as error:
+        return _failed(
+            url,
+            f"Transcript written to {path}, but could not remove the old "
+            f"Transcript file: {error}",
             video_id,
         )
     return VideoResult(url, ResultStatus.CREATED, video_id, str(path))
+
+
+def find_transcript_files(transcript_dir: Path, video_id: str) -> list[Path]:
+    """Transcript files of the Video: names ending in `[<video-id>].md`,
+    matched case-sensitively. Partial `.tmp` files do not match."""
+    if not transcript_dir.is_dir():
+        return []
+    suffix = f"[{video_id}].md"
+    return sorted(
+        p for p in transcript_dir.iterdir() if p.is_file() and p.name.endswith(suffix)
+    )
 
 
 class TranscriptDirError(Exception):

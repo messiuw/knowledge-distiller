@@ -9,6 +9,7 @@ from typing import Protocol
 from knowledge_distiller.transcript import (
     Segment,
     TranscriptHeader,
+    TranscriptSource,
     render_transcript,
     transcript_file_name,
 )
@@ -41,7 +42,6 @@ class VideoMetadata:
     video_id: str
     title: str
     channel: str
-    duration_seconds: int
     language: str | None
     caption_tracks: list[CaptionTrack]
 
@@ -84,7 +84,9 @@ def _distill_one(
         return VideoResult(url, VideoStatus.FAILED, reason="Not a YouTube Video URL")
     try:
         metadata = video_source.fetch_metadata(video_id)
-        track = _original_language_captions(metadata)
+        if metadata.language is None:
+            return _failed(url, video_id, "Original language of the Video is unknown")
+        track = _original_language_captions(metadata.caption_tracks, metadata.language)
         if track is None:
             return _failed(url, video_id, "No manual captions in the Video's original language")
         segments = video_source.fetch_captions(video_id, track)
@@ -97,12 +99,15 @@ def _distill_one(
             title=metadata.title,
             channel=metadata.channel,
             language=track.language,
-            source="captions",
+            source=TranscriptSource.CAPTIONS,
         ),
         segments,
     )
     path = transcript_dir / transcript_file_name(today, metadata.title, video_id)
-    _write_atomically(path, content)
+    try:
+        _write_atomically(path, content)
+    except OSError as error:
+        return _failed(url, video_id, f"Could not write Transcript file: {error}")
     return VideoResult(url, VideoStatus.CREATED, video_id=video_id, transcript_file=path)
 
 
@@ -110,12 +115,12 @@ def _failed(url: str, video_id: str, reason: str) -> VideoResult:
     return VideoResult(url, VideoStatus.FAILED, video_id=video_id, reason=reason)
 
 
-def _original_language_captions(metadata: VideoMetadata) -> CaptionTrack | None:
+def _original_language_captions(
+    tracks: list[CaptionTrack], original_language: str
+) -> CaptionTrack | None:
     """Pick manual captions in the Video's original language; auto and translated ones never."""
-    if metadata.language is None:
-        return None
-    original = metadata.language.lower()
-    manual = [track for track in metadata.caption_tracks if not track.automatic]
+    original = original_language.lower()
+    manual = [track for track in tracks if not track.automatic]
     exact = [track for track in manual if track.language.lower() == original]
     same_language = [
         track for track in manual if _primary_subtag(track.language) == _primary_subtag(original)
@@ -129,7 +134,11 @@ def _primary_subtag(language: str) -> str:
 
 
 def _write_atomically(path: Path, content: str) -> None:
+    """Write via a hidden partial file so the Transcript folder never holds a half-written file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f".{path.name}.partial")
-    partial.write_text(content, encoding="utf-8")
-    partial.replace(path)
+    try:
+        partial.write_text(content, encoding="utf-8")
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)

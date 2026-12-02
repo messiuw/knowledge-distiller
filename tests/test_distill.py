@@ -28,7 +28,6 @@ class FakeVideoSource:
         *,
         title: str = "Some Title",
         channel: str = "Some Channel",
-        duration_seconds: int = 600,
         language: str | None = "en",
         tracks: dict[CaptionTrack, list[Segment]] | None = None,
     ) -> None:
@@ -37,7 +36,6 @@ class FakeVideoSource:
             video_id=video_id,
             title=title,
             channel=channel,
-            duration_seconds=duration_seconds,
             language=language,
             caption_tracks=list(tracks),
         )
@@ -182,7 +180,7 @@ def test_fails_when_original_language_is_unknown(tmp_path: Path) -> None:
     [result] = run(source, tmp_path, "https://youtu.be/dQw4w9WgXcQ")
 
     assert result.status is VideoStatus.FAILED
-    assert result.reason == NO_CAPTIONS_REASON
+    assert result.reason == "Original language of the Video is unknown"
     assert list(tmp_path.iterdir()) == []
 
 
@@ -220,7 +218,6 @@ def test_groups_captions_into_timestamped_paragraphs(tmp_path: Path) -> None:
     source = FakeVideoSource()
     source.add(
         "dQw4w9WgXcQ",
-        duration_seconds=3800,
         tracks={
             MANUAL_EN: [
                 Segment(0.0, "Hello and welcome."),
@@ -291,3 +288,17 @@ def test_creates_missing_transcript_folder(tmp_path: Path) -> None:
 
     assert result.status is VideoStatus.CREATED
     assert [p.name for p in transcript_dir.iterdir()] == ["2026-12-02 Some Title [dQw4w9WgXcQ].md"]
+
+
+def test_reports_unwritable_transcript_folder_as_failed(tmp_path: Path) -> None:
+    source = FakeVideoSource()
+    source.add("dQw4w9WgXcQ", tracks={MANUAL_EN: [Segment(0.0, "Hello.")]})
+    blocking_file = tmp_path / "Transcripts"
+    blocking_file.write_text("not a folder")
+
+    [result] = run(source, blocking_file, "https://youtu.be/dQw4w9WgXcQ")
+
+    assert result.status is VideoStatus.FAILED
+    assert result.reason is not None
+    assert result.reason.startswith("Could not write Transcript file:")
+    assert [p.name for p in tmp_path.iterdir()] == ["Transcripts"]

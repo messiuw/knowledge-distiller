@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 from datetime import date
+from enum import Enum
 
 PARAGRAPH_SOFT_LIMIT_SECONDS = 30
 PARAGRAPH_HARD_LIMIT_SECONDS = 60
@@ -18,13 +19,17 @@ class Segment:
     text: str
 
 
+class TranscriptSource(Enum):
+    CAPTIONS = "captions"
+
+
 @dataclass(frozen=True)
 class TranscriptHeader:
     video_id: str
     title: str
     channel: str
     language: str
-    source: str
+    source: TranscriptSource
 
 
 def transcript_file_name(processed_on: date, title: str, video_id: str) -> str:
@@ -39,7 +44,7 @@ def render_transcript(header: TranscriptHeader, segments: list[Segment]) -> str:
         f"- Channel: {_single_line(header.channel)}\n"
         f"- URL: https://www.youtube.com/watch?v={header.video_id}\n"
         f"- Language: {header.language}\n"
-        f"- Source: {header.source}\n"
+        f"- Source: {header.source.value}\n"
         "\n"
         "## Transcript\n"
         "\n"

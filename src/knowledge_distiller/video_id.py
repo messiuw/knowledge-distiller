@@ -9,7 +9,6 @@ _PATH_PREFIXES = ("shorts", "embed", "live", "v")
 
 
 def extract_video_id(url: str) -> str | None:
-    """Return the Video ID of a YouTube URL, or None if the URL is not a YouTube Video URL."""
     url = url.strip()
     if "://" not in url:
         url = "https://" + url

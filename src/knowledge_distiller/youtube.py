@@ -13,6 +13,7 @@ YtDlpInfo = Mapping[str, object]
 
 _NON_CAPTION_TRACKS = {"live_chat"}
 _ORIGINAL_SUFFIX = "-orig"
+_UNEXPECTED_CAPTIONS = "Captions have an unexpected format"
 
 
 class YtDlpVideoSource:
@@ -29,9 +30,8 @@ class YtDlpVideoSource:
         language = info.get("language")
         return VideoMetadata(
             video_id=video_id,
-            title=str(info.get("title") or video_id),
-            channel=str(info.get("channel") or info.get("uploader") or "Unknown channel"),
-            duration_seconds=_as_int(info.get("duration")),
+            title=_required_text(info, "title", video_id),
+            channel=_required_text(info, "channel", video_id),
             language=language if isinstance(language, str) else _original_language(automatic),
             caption_tracks=tracks,
         )
@@ -47,6 +47,8 @@ class YtDlpVideoSource:
             data = json.loads(self._ydl.urlopen(url).read())
         except (RequestError, json.JSONDecodeError) as error:
             raise VideoSourceError(f"Could not download captions: {error}") from error
+        if not isinstance(data, Mapping):
+            raise VideoSourceError(_UNEXPECTED_CAPTIONS)
         return _parse_json3(data)
 
     def _info(self, video_id: str) -> YtDlpInfo:
@@ -81,19 +83,29 @@ def _original_language(automatic: Mapping[str, object]) -> str | None:
     return None
 
 
-def _as_int(value: object) -> int:
-    return int(value) if isinstance(value, int | float) else 0
+def _required_text(info: YtDlpInfo, key: str, video_id: str) -> str:
+    value = info.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise VideoSourceError(f"Video {video_id} has no {key}")
+    return value
 
 
 def _parse_json3(data: Mapping[str, object]) -> list[Segment]:
+    """Turn json3 caption events into Segments; events without text (styling, window
+    definitions) are not captions and are left out."""
     events = data.get("events")
     if not isinstance(events, list):
-        raise VideoSourceError("Captions have an unexpected format")
+        raise VideoSourceError(_UNEXPECTED_CAPTIONS)
     segments = []
     for event in events:
-        segs = event.get("segs") if isinstance(event, Mapping) else None
-        if not isinstance(segs, list):
+        if not isinstance(event, Mapping):
+            raise VideoSourceError(_UNEXPECTED_CAPTIONS)
+        segs = event.get("segs")
+        if segs is None:
             continue
+        start_ms = event.get("tStartMs")
+        if not isinstance(segs, list) or not isinstance(start_ms, int):
+            raise VideoSourceError(_UNEXPECTED_CAPTIONS)
         text = "".join(str(seg.get("utf8", "")) for seg in segs if isinstance(seg, Mapping))
-        segments.append(Segment(start=_as_int(event.get("tStartMs")) / 1000, text=text))
+        segments.append(Segment(start=start_ms / 1000, text=text))
     return segments

@@ -28,7 +28,7 @@ uv tool upgrade knowledge-distiller
 distill [--transcribe] <url> [<url> ...]
 ```
 
-`--transcribe` always uses Whisper, even if manual captions exist. The Transcript header states the source (`captions` or `Whisper`) and the language (detected by Whisper in the latter case). The downloaded audio lives in a temporary directory and is deleted after transcription.
+`--transcribe` always uses Whisper, even if manual captions exist. Whisper is also used when the Video's original language cannot be determined, or when its manual captions are empty or unreadable; progress lines on stderr say why. The Transcript header states the source (`captions` or `Whisper`) and the language (detected by Whisper in the latter case). The downloaded audio lives in a temporary directory and is deleted after transcription.
 
 Each URL gets one result line (`created`, `skipped` or `failed` with reason); the exit code is non-zero if any Video failed. Transcript files go to
 `~/Library/Mobile Documents/com~apple~CloudDocs/Knowledge Distiller/Transcripts` as `<YYYY-MM-DD> <title> [<video-id>].md`.

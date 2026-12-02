@@ -65,3 +65,11 @@ def test_transcribe_flag_forces_whisper(tmp_path):
     text = file.read_text(encoding="utf-8")
     assert "- Source: Whisper" in text
     assert "- Language: de" in text
+
+
+def test_progress_lines_go_to_stderr_prefixed_with_the_video_id(tmp_path, capsys):
+    run(["--transcribe", "https://youtu.be/aaaaaaaaaaa"], tmp_path)
+
+    captured = capsys.readouterr()
+    assert "aaaaaaaaaaa: downloading audio…" in captured.err
+    assert "downloading audio" not in captured.out

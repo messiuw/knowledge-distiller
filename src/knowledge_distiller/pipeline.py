@@ -190,17 +190,30 @@ def _get_transcript(
     Manual captions in the original language win. Whisper is used if
     `options.transcribe` is set, if there are no such captions (this includes
     an unknown original language, which Whisper detects itself) or if they
-    contain no text.
+    contain no text or cannot be read. The reason is reported as progress.
     """
     source = adapters.video_source
     language = metadata.original_language
-    if not options.transcribe and language:
+    if options.transcribe:
+        reason = "--transcribe given"
+    elif not language:
+        reason = "original language unknown"
+    else:
         track = _pick_manual_track(source.list_caption_tracks(video_id), language)
-        if track is not None:
+        if track is None:
+            reason = f"no manual captions in the original language ({language})"
+        else:
             progress(url, "downloading captions")
-            segments = source.get_caption_segments(video_id, track)
-            if segments:
-                return segments, language, TranscriptSource.CAPTIONS
+            try:
+                segments = source.get_caption_segments(video_id, track)
+            except VideoSourceError as error:
+                # The Video can still be transcribed; say why captions were not used.
+                reason = f"manual captions ({track.language}) unreadable: {error}"
+            else:
+                if segments:
+                    return segments, language, TranscriptSource.CAPTIONS
+                reason = f"manual captions ({track.language}) contain no text"
+    progress(url, f"{reason}; transcribing with Whisper")
     return _transcribe(url, video_id, adapters, progress)
 
 
@@ -216,12 +229,12 @@ def _transcribe(
         progress(url, "downloading audio")
         audio_file = adapters.video_source.download_audio(video_id, audio_dir)
         progress(url, "transcribing with Whisper")
-        transcription = adapters.transcriber.transcribe(audio_file)
+        result = adapters.transcriber.transcribe(audio_file)
     finally:
         shutil.rmtree(audio_dir, ignore_errors=True)
-    if not transcription.segments:
+    if not result.segments:
         raise NoSpeechError("Whisper found no speech in the Video")
-    return transcription.segments, transcription.language, TranscriptSource.WHISPER
+    return result.segments, result.language, TranscriptSource.WHISPER
 
 
 def _write_transcript(

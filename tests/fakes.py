@@ -1,7 +1,7 @@
 """In-memory fakes for the Summarizer, DigestStore and Transcriber adapters."""
 
 from knowledge_distiller.digest_store import DigestStoreError
-from knowledge_distiller.models import Segment, Transcription
+from knowledge_distiller.models import Segment, WhisperResult
 from knowledge_distiller.summarizer import SummarizerError
 from knowledge_distiller.transcriber import TranscriberError
 
@@ -56,7 +56,7 @@ class FakeDigestStore:
 
 
 class FakeTranscriber:
-    """Returns a canned Transcription; records the audio files it was given and
+    """Returns a canned WhisperResult; records the audio files it was given and
     whether they existed at that time."""
 
     def __init__(self, segments=None, language="en", error=None):
@@ -71,4 +71,4 @@ class FakeTranscriber:
         self.existed.append(audio_file.exists())
         if self.error:
             raise TranscriberError(self.error)
-        return Transcription(self.segments, self.language)
+        return WhisperResult(self.segments, self.language)

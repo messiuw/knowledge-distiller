@@ -1,5 +1,6 @@
 """VideoSource adapter: narrow interface plus the yt-dlp implementation."""
 
+import copy
 import json
 from pathlib import Path
 from typing import Any, Protocol
@@ -170,18 +171,35 @@ class YtDlpVideoSource:
         return _parse_json3(body)
 
     def download_audio(self, video_id: str, directory: Path) -> Path:
+        try:
+            return self._download_audio(video_id, directory)
+        except VideoSourceError:
+            raise
+        except Exception as error:
+            # The adapter contract: callers only ever see VideoSourceError.
+            raise VideoSourceError(f"could not download audio: {error!r}") from error
+
+    def _download_audio(self, video_id: str, directory: Path) -> Path:
         options = {
             "logger": _QuietLogger(),
             "format": "bestaudio/best",
-            "outtmpl": str(directory / f"{video_id}.%(ext)s"),
+            # `paths` keeps the directory out of the output template, where a
+            # `%` in it would be read as a template field.
+            "paths": {"home": str(directory)},
+            "outtmpl": "%(id)s.%(ext)s",
             "noplaylist": True,
         }
+        # Reuse the information already extracted for the metadata instead of
+        # extracting again; process_ie_result may modify it, so pass a copy.
+        info = copy.deepcopy(self._info(video_id))
         try:
             with yt_dlp.YoutubeDL(options) as ydl:
-                ydl.download([f"https://www.youtube.com/watch?v={video_id}"])
+                result = ydl.process_ie_result(info, download=True)
         except yt_dlp.utils.YoutubeDLError as error:
             raise VideoSourceError(f"could not download audio: {error}") from error
-        files = sorted(directory.glob(f"{video_id}.*"))
-        if not files:
-            raise VideoSourceError("audio download produced no file")
-        return files[0]
+        try:
+            return Path(result["requested_downloads"][0]["filepath"])
+        except (KeyError, IndexError, TypeError) as error:
+            raise VideoSourceError(
+                f"audio download reported no file: {error!r}"
+            ) from error

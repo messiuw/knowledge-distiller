@@ -1,15 +1,15 @@
 """Transcriber adapter: narrow interface plus the whisper.cpp implementation."""
 
+import http.client
 import json
-import shutil
 import subprocess
 import tempfile
-import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol
+from typing import BinaryIO, Protocol
 
-from knowledge_distiller.models import Segment, Transcription
+from knowledge_distiller.models import Segment, WhisperResult
 
 DEFAULT_MODEL = "large-v3-turbo"
 DEFAULT_CACHE_DIR = Path.home() / "Library/Caches/knowledge-distiller"
@@ -21,7 +21,7 @@ class TranscriberError(Exception):
 
 
 class Transcriber(Protocol):
-    def transcribe(self, audio_file: Path) -> Transcription:
+    def transcribe(self, audio_file: Path) -> WhisperResult:
         """Transcribe an audio file into timestamped segments and the detected
         language. Raises TranscriberError."""
         ...
@@ -31,16 +31,31 @@ class WhisperCppTranscriber:
     """Transcriber backed by whisper.cpp (`whisper-cli`) and ffmpeg.
 
     Not unit tested; verified manually. The model name is a parameter so the
-    configuration can change it.
+    configuration can change it. `on_progress` is told about the one step that
+    can take minutes before the transcription itself: the first-use model
+    download.
     """
 
     def __init__(
-        self, model: str = DEFAULT_MODEL, cache_dir: Path = DEFAULT_CACHE_DIR
+        self,
+        model: str = DEFAULT_MODEL,
+        cache_dir: Path = DEFAULT_CACHE_DIR,
+        on_progress: Callable[[str], None] | None = None,
     ) -> None:
         self._model = model
         self._cache_dir = cache_dir
+        self._on_progress = on_progress or (lambda step: None)
 
-    def transcribe(self, audio_file: Path) -> Transcription:
+    def transcribe(self, audio_file: Path) -> WhisperResult:
+        try:
+            return self._transcribe(audio_file)
+        except TranscriberError:
+            raise
+        except Exception as error:
+            # The adapter contract: callers only ever see TranscriberError.
+            raise TranscriberError(f"unexpected error: {error!r}") from error
+
+    def _transcribe(self, audio_file: Path) -> WhisperResult:
         model_path = self._ensure_model()
         with tempfile.TemporaryDirectory(prefix="kd-whisper-") as work:
             wav = Path(work) / "audio.wav"
@@ -54,14 +69,19 @@ class WhisperCppTranscriber:
                     "-l", "auto",
                     "-oj",
                     "-of", str(output_prefix),
-                    "-np",
                 ],
                 "whisper-cli",
                 "install it with: brew install whisper-cpp",
+                failure_note=(
+                    f"model file: {model_path}; if it is damaged, delete it "
+                    "and run again to download it anew"
+                ),
             )  # fmt: skip
             json_file = output_prefix.with_suffix(".json")
             try:
-                raw = json_file.read_text(encoding="utf-8")
+                # whisper.cpp can split multi-byte characters across segments,
+                # which yields invalid UTF-8; replace instead of failing.
+                raw = json_file.read_bytes().decode("utf-8", errors="replace")
             except OSError as error:
                 raise TranscriberError(
                     f"whisper-cli wrote no readable output: {error}"
@@ -78,40 +98,57 @@ class WhisperCppTranscriber:
         )
 
     @staticmethod
-    def _run(command: list[str], name: str, install_hint: str) -> None:
+    def _run(
+        command: list[str], name: str, install_hint: str, failure_note: str = ""
+    ) -> None:
         try:
             completed = subprocess.run(
-                command, capture_output=True, text=True, check=False
+                command,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
             )
         except FileNotFoundError as error:
             raise TranscriberError(f"{name} not found; {install_hint}") from error
+        except OSError as error:
+            raise TranscriberError(f"could not run {name}: {error}") from error
         if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout).strip()[-500:]
-            raise TranscriberError(
-                f"{name} failed (exit code {completed.returncode}): {detail}"
-            )
+            # stderr carries the error log; stdout is only transcript text.
+            detail = completed.stderr.strip()[-500:]
+            message = f"{name} failed (exit code {completed.returncode}): {detail}"
+            if failure_note:
+                message += f" ({failure_note})"
+            raise TranscriberError(message)
 
     def _ensure_model(self) -> Path:
         path = self._cache_dir / f"ggml-{self._model}.bin"
         if path.exists():
             return path
         url = _MODEL_URL.format(self._model)
+        # A fixed name, overwritten on retry, so killed runs leave at most one
+        # stale partial file (the model is about 1.6 GB).
+        partial_path = path.with_name(path.name + ".part")
+        self._on_progress(
+            f"downloading Whisper model {self._model!r} (first use only, "
+            "this can take a while)"
+        )
         try:
             self._cache_dir.mkdir(parents=True, exist_ok=True)
-            # Download to a temporary file in the same folder, then rename, so
-            # an interrupted download never leaves a broken model behind.
-            with tempfile.NamedTemporaryFile(
-                dir=self._cache_dir, suffix=".part", delete=False
-            ) as partial:
-                partial_path = Path(partial.name)
-                try:
-                    with urllib.request.urlopen(url, timeout=60) as response:
-                        shutil.copyfileobj(response, partial)
-                except BaseException:
-                    partial_path.unlink(missing_ok=True)
-                    raise
-            partial_path.replace(path)
-        except (OSError, urllib.error.URLError) as error:
+            try:
+                with urllib.request.urlopen(url, timeout=60) as response:
+                    expected = response.headers.get("Content-Length")
+                    with partial_path.open("wb") as partial:
+                        written = _copy_counting(response, partial)
+                _verify_complete(written, expected)
+                # Rename only a verified download, so a broken model never
+                # looks valid to later runs.
+                partial_path.replace(path)
+            except BaseException:
+                partial_path.unlink(missing_ok=True)
+                raise
+        except (OSError, http.client.HTTPException, TranscriberError) as error:
             raise TranscriberError(
                 f"could not download the Whisper model {self._model!r} from "
                 f"{url} into {self._cache_dir}: {error}"
@@ -119,12 +156,31 @@ class WhisperCppTranscriber:
         return path
 
 
-def _parse_whisper_json(raw: str) -> Transcription:
+def _copy_counting(source: BinaryIO, target: BinaryIO) -> int:
+    written = 0
+    while chunk := source.read(1024 * 1024):
+        target.write(chunk)
+        written += len(chunk)
+    return written
+
+
+def _verify_complete(written: int, content_length: str | None) -> None:
+    """A server that closes early makes http.client return what it has without
+    an error, so compare with the announced size."""
+    if written == 0:
+        raise TranscriberError("the download was empty")
+    if content_length is not None and written != int(content_length):
+        raise TranscriberError(
+            f"the download is incomplete ({written} of {content_length} bytes)"
+        )
+
+
+def _parse_whisper_json(raw: str) -> WhisperResult:
     """Parse the `-oj` output of whisper-cli: the detected language is at
     `result.language`, segments at `transcription[]` with `offsets.from` in
     milliseconds and `text`."""
     try:
-        document = json.loads(raw)
+        document = json.loads(raw, strict=False)
         language = document["result"]["language"]
         segments = []
         for entry in document["transcription"]:
@@ -137,4 +193,4 @@ def _parse_whisper_json(raw: str) -> Transcription:
         ) from error
     if not isinstance(language, str) or not language:
         raise TranscriberError("whisper-cli reported no detected language")
-    return Transcription(segments, language)
+    return WhisperResult(segments, language)

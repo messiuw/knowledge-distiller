@@ -10,6 +10,7 @@ from knowledge_distiller.models import ResultStatus, VideoResult
 from knowledge_distiller.pipeline import Adapters, Options, distill
 from knowledge_distiller.summarizer import ClaudeSummarizer
 from knowledge_distiller.transcriber import WhisperCppTranscriber
+from knowledge_distiller.urls import InvalidVideoUrl, extract_video_id
 from knowledge_distiller.video_source import YtDlpVideoSource
 
 DEFAULT_TRANSCRIPT_DIR = (
@@ -20,12 +21,16 @@ DEFAULT_TRANSCRIPT_DIR = (
 DEFAULT_NOTES_FOLDER = "Knowledge Distiller"
 
 
+def _print_model_progress(step: str) -> None:
+    print(step, file=sys.stderr, flush=True)
+
+
 def _real_adapters(notes_folder: str = DEFAULT_NOTES_FOLDER) -> Adapters:
     return Adapters(
         video_source=YtDlpVideoSource(),
         summarizer=ClaudeSummarizer(),
         digest_store=AppleNotesDigestStore(notes_folder),
-        transcriber=WhisperCppTranscriber(),
+        transcriber=WhisperCppTranscriber(on_progress=_print_model_progress),
     )
 
 
@@ -33,6 +38,14 @@ def _print_result(result: VideoResult) -> None:
     label = result.video_id or result.url
     stream = sys.stderr if result.status is ResultStatus.FAILED else sys.stdout
     print(f"{result.status.value}: {label}: {result.message}", file=stream, flush=True)
+
+
+def _print_progress(url: str, step: str) -> None:
+    try:
+        label = extract_video_id(url)
+    except InvalidVideoUrl:
+        label = url
+    print(f"{label}: {step}…", file=sys.stderr, flush=True)
 
 
 def main(
@@ -62,6 +75,7 @@ def main(
         adapters or _real_adapters(),
         transcript_dir=transcript_dir,
         on_result=_print_result,
+        on_progress=_print_progress,
     )
     failed = any(r.status is ResultStatus.FAILED for r in results)
     return 1 if failed else 0

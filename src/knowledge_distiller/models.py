@@ -40,8 +40,10 @@ class TranscriptSource(Enum):
 
 
 @dataclass(frozen=True)
-class Transcription:
-    """The result of transcribing audio: segments and the detected language."""
+class WhisperResult:
+    """The result of transcribing audio with Whisper: segments and the detected
+    language. Not a Transcript in the glossary sense (which also carries a
+    source and Video metadata)."""
 
     segments: list[Segment]
     language: str

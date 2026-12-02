@@ -346,15 +346,68 @@ def test_manual_track_without_text_falls_back_to_whisper(tmp_path):
     assert len(transcriber.audio_files) == 1
 
 
-def test_unreadable_manual_track_reports_the_source_error(tmp_path):
+def progress_steps(source, tmp_path, **kwargs):
+    steps = []
+    run(
+        source,
+        [url("aaaaaaaaaaa")],
+        tmp_path,
+        on_progress=lambda u, step: steps.append(step),
+        **kwargs,
+    )
+    return steps
+
+
+def test_unreadable_manual_track_falls_back_to_whisper_and_says_why(tmp_path):
     source = FakeVideoSource()
     source.add("aaaaaaaaaaa", captions=[Segment(0, "x")])
     source.broken_tracks.add(CaptionTrack("en", True))
+    transcriber = FakeTranscriber()
 
-    [result] = run(source, [url("aaaaaaaaaaa")], tmp_path)
+    steps = progress_steps(source, tmp_path, transcriber=transcriber)
 
-    assert result.status is ResultStatus.FAILED
-    assert result.message == "caption track has no json3 format"
+    assert len(transcriber.audio_files) == 1
+    assert (
+        "manual captions (en) unreadable: caption track has no json3 format;"
+        " transcribing with Whisper" in steps
+    )
+
+
+def test_progress_says_why_whisper_was_chosen(tmp_path):
+    cases = {
+        "no manual captions in the original language (en); transcribing with Whisper": (
+            {"captions": None},
+            Options(),
+        ),
+        "--transcribe given; transcribing with Whisper": (
+            {"captions": [Segment(0, "x")]},
+            Options(transcribe=True),
+        ),
+        "original language unknown; transcribing with Whisper": (
+            {"language": None, "captions": [Segment(0, "x")]},
+            Options(),
+        ),
+        "manual captions (en) contain no text; transcribing with Whisper": (
+            {"captions": []},
+            Options(),
+        ),
+    }
+    for expected, (video, options) in cases.items():
+        source = FakeVideoSource()
+        source.add("aaaaaaaaaaa", **video)
+
+        steps = progress_steps(source, tmp_path / "t", options=options)
+
+        assert expected in steps
+
+
+def test_captions_are_used_without_a_whisper_reason(tmp_path):
+    source = FakeVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "x")])
+
+    steps = progress_steps(source, tmp_path)
+
+    assert not any("Whisper" in step for step in steps)
 
 
 def test_results_and_progress_are_reported_as_each_video_finishes(tmp_path):

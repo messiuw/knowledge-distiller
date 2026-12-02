@@ -1354,12 +1354,12 @@ def test_corrupt_cache_entry_is_ignored_and_the_video_processed_normally(
         tmp_path / "transcripts",
         transcriber=transcriber,
         cache_dir=cache,
-        on_progress=lambda u, step: progress.append(step),
+        on_notice=lambda u, text: progress.append(text),
     )
 
     assert result.status is ResultStatus.CREATED
     assert len(transcriber.audio_files) == 1
-    assert any("ignoring unusable cached Transcript" in step for step in progress)
+    assert any("ignoring unusable cached Transcript" in text for text in progress)
     assert cache_files(cache) == []
 
 
@@ -1566,29 +1566,33 @@ def long_video_run(tmp_path, duration_seconds):
         captions=[Segment(0, "Hello.")],
         duration_seconds=duration_seconds,
     )
-    steps = []
+    notices = []
     [result] = run(
         source,
         [url("aaaaaaaaaaa")],
         tmp_path,
-        on_progress=lambda u, step: steps.append(step),
+        on_notice=lambda u, text: notices.append(text),
     )
-    return result, steps
+    return result, notices
 
 
 def test_video_longer_than_three_hours_warns_but_is_still_processed(tmp_path):
-    result, steps = long_video_run(tmp_path, 3 * 3600 + 1)
+    result, notices = long_video_run(tmp_path, 3 * 3600 + 1)
+    text = (
+        "Video is 3:00:01 long (over 3 hours); "
+        "processing without chunking may take a long time"
+    )
 
     assert result.status is ResultStatus.CREATED
-    assert "(warning: Video is 3.0 hours long" in result.message
-    assert any(step.startswith("warning: Video is 3.0 hours") for step in steps)
+    assert f"(warning: {text})" in result.message
+    assert notices == [f"warning: {text}"]
     assert len(list(tmp_path.iterdir())) == 1
 
 
 @pytest.mark.parametrize("duration", [3 * 3600, 600])
 def test_video_of_three_hours_or_less_has_no_warning(tmp_path, duration):
-    result, steps = long_video_run(tmp_path, duration)
+    result, notices = long_video_run(tmp_path, duration)
 
     assert result.status is ResultStatus.CREATED
     assert "warning" not in result.message
-    assert not any("warning" in step for step in steps)
+    assert notices == []

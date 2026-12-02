@@ -50,10 +50,11 @@ def test_a_single_override_keeps_the_other_defaults(tmp_path):
     assert config.transcript_folder == DEFAULT_TRANSCRIPT_FOLDER
 
 
-def test_tilde_in_transcript_folder_is_expanded(tmp_path):
+def test_tilde_in_transcript_folder_is_expanded(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     config = load_config(write(tmp_path, 'transcript_folder = "~/Transcripts"\n'))
 
-    assert config.transcript_folder == Path.home() / "Transcripts"
+    assert config.transcript_folder == tmp_path / "home" / "Transcripts"
 
 
 def test_invalid_toml_names_the_file(tmp_path):
@@ -82,3 +83,39 @@ def test_wrong_type_names_file_and_key(tmp_path, line):
 def test_empty_string_is_rejected(tmp_path):
     with pytest.raises(ConfigError, match="'transcript_folder' must be"):
         load_config(write(tmp_path, 'transcript_folder = ""\n'))
+
+
+def test_values_are_stored_without_surrounding_whitespace(tmp_path):
+    path = write(
+        tmp_path,
+        'notes_folder = "  Videos "\n'
+        'transcript_folder = " /data/t "\n'
+        'whisper_model = " small\t"\n',
+    )
+
+    assert load_config(path) == Config("Videos", Path("/data/t"), "small")
+
+
+def test_unknown_user_in_transcript_folder_is_a_config_error(tmp_path):
+    path = write(tmp_path, 'transcript_folder = "~no-such-user-kd/x"\n')
+
+    with pytest.raises(ConfigError, match="config.toml: key 'transcript_folder'"):
+        load_config(path)
+
+
+def test_relative_transcript_folder_is_rejected(tmp_path):
+    with pytest.raises(ConfigError, match="'transcript_folder' must be an absolute"):
+        load_config(write(tmp_path, 'transcript_folder = "Transcripts"\n'))
+
+
+@pytest.mark.parametrize("model", ["../evil", "a/b", "-x", "a b", ".hidden", "ü"])
+def test_unsafe_whisper_model_is_rejected(tmp_path, model):
+    with pytest.raises(ConfigError, match="config.toml: key 'whisper_model'"):
+        load_config(write(tmp_path, f'whisper_model = "{model}"\n'))
+
+
+@pytest.mark.parametrize("model", ["large-v3-turbo", "base.en", "small_q5"])
+def test_usual_whisper_model_names_are_accepted(tmp_path, model):
+    config = load_config(write(tmp_path, f'whisper_model = "{model}"\n'))
+
+    assert config.whisper_model == model

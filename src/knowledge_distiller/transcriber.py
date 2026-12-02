@@ -1,5 +1,6 @@
 """Transcriber adapter: narrow interface plus the whisper.cpp implementation."""
 
+import collections
 import http.client
 import json
 import subprocess
@@ -11,6 +12,7 @@ from typing import BinaryIO, Protocol
 
 from knowledge_distiller.models import Segment, WhisperResult
 from knowledge_distiller.paths import WHISPER_MODEL_DIR
+from knowledge_distiller.progress import CoarsePercent, parse_whisper_progress
 
 DEFAULT_MODEL = "large-v3-turbo"
 _MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{}.bin"
@@ -35,9 +37,8 @@ class WhisperCppTranscriber:
     """Transcriber backed by whisper.cpp (`whisper-cli`) and ffmpeg.
 
     Not unit tested; verified manually. The model name is a parameter so the
-    configuration can change it. `on_progress` is told about the one step that
-    can take minutes before the transcription itself: the first-use model
-    download.
+    configuration can change it. `on_progress` is told about the first-use model
+    download and about the transcription in steps of 10 percent.
     """
 
     def __init__(
@@ -65,6 +66,9 @@ class WhisperCppTranscriber:
             wav = Path(work) / "audio.wav"
             self._convert_to_wav(audio_file, wav)
             output_prefix = Path(work) / "result"
+            percent = CoarsePercent(
+                lambda value: self._on_progress(f"transcribing: {value}%")
+            )
             self._run(
                 [
                     "whisper-cli",
@@ -72,10 +76,12 @@ class WhisperCppTranscriber:
                     "-f", str(wav),
                     "-l", "auto",
                     "-oj",
+                    "-pp",
                     "-of", str(output_prefix),
                 ],
                 "whisper-cli",
                 "install it with: brew install whisper-cpp",
+                on_percent=percent.update,
                 failure_note=(
                     f"model file: {model_path}; if it is damaged, delete it "
                     "and run again to download it anew"
@@ -103,25 +109,41 @@ class WhisperCppTranscriber:
 
     @staticmethod
     def _run(
-        command: list[str], name: str, install_hint: str, failure_note: str = ""
+        command: list[str],
+        name: str,
+        install_hint: str,
+        failure_note: str = "",
+        on_percent: Callable[[float], None] | None = None,
     ) -> None:
+        """Run a command, reading its stderr line by line. Progress lines go to
+        `on_percent`; the rest is kept (last lines only) for the error message.
+        stdout is only transcript text and is discarded."""
+        tail: collections.deque[str] = collections.deque(maxlen=20)
         try:
-            completed = subprocess.run(
+            with subprocess.Popen(
                 command,
-                capture_output=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                check=False,
-            )
+            ) as process:
+                assert process.stderr is not None
+                for line in process.stderr:
+                    percent = parse_whisper_progress(line)
+                    if percent is not None:
+                        if on_percent:
+                            on_percent(percent)
+                    elif line.strip():
+                        tail.append(line.strip())
+                returncode = process.wait()
         except FileNotFoundError as error:
             raise TranscriberError(f"{name} not found; {install_hint}") from error
         except OSError as error:
             raise TranscriberError(f"could not run {name}: {error}") from error
-        if completed.returncode != 0:
-            # stderr carries the error log; stdout is only transcript text.
-            detail = completed.stderr.strip()[-500:]
-            message = f"{name} failed (exit code {completed.returncode}): {detail}"
+        if returncode != 0:
+            detail = "\n".join(tail)[-500:]
+            message = f"{name} failed (exit code {returncode}): {detail}"
             if failure_note:
                 message += f" ({failure_note})"
             raise TranscriberError(message)

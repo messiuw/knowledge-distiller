@@ -18,17 +18,17 @@ from knowledge_distiller.urls import InvalidVideoUrl, extract_video_id
 from knowledge_distiller.video_source import YtDlpVideoSource
 
 
-def _print_model_progress(step: str) -> None:
-    print(step, file=sys.stderr, flush=True)
+def _print_adapter_progress(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
 
 
 def _real_adapters(config: Config) -> Adapters:
     return Adapters(
-        video_source=YtDlpVideoSource(),
+        video_source=YtDlpVideoSource(on_progress=_print_adapter_progress),
         summarizer=ClaudeSummarizer(),
         digest_store=AppleNotesDigestStore(config.notes_folder),
         transcriber=WhisperCppTranscriber(
-            model=config.whisper_model, on_progress=_print_model_progress
+            model=config.whisper_model, on_progress=_print_adapter_progress
         ),
     )
 
@@ -39,14 +39,19 @@ def _print_result(result: VideoResult) -> None:
     print(f"{result.status.value}: {label}: {result.message}", file=stream, flush=True)
 
 
-def _print_progress(url: str, step: str) -> None:
+def _label(url: str) -> str:
     try:
-        label = extract_video_id(url)
+        return extract_video_id(url)
     except InvalidVideoUrl:
-        label = url
-    # Warnings are full sentences; the others are steps that are starting.
-    suffix = "" if step.startswith("warning:") else "…"
-    print(f"{label}: {step}{suffix}", file=sys.stderr, flush=True)
+        return url
+
+
+def _print_progress(url: str, step: str) -> None:
+    print(f"{_label(url)}: {step}…", file=sys.stderr, flush=True)
+
+
+def _print_notice(url: str, text: str) -> None:
+    print(f"{_label(url)}: {text}", file=sys.stderr, flush=True)
 
 
 def main(
@@ -98,6 +103,7 @@ def main(
         Folders(transcripts=config.transcript_folder, cache=cache_dir),
         on_result=_print_result,
         on_progress=_print_progress,
+        on_notice=_print_notice,
     )
     failed = any(r.status is ResultStatus.FAILED for r in results)
     return 1 if failed else 0

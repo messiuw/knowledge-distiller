@@ -24,7 +24,11 @@ from knowledge_distiller.models import (
 )
 from knowledge_distiller.summarizer import Summarizer, SummarizerError
 from knowledge_distiller.transcriber import Transcriber, TranscriberError
-from knowledge_distiller.transcript import render_transcript, transcript_file_name
+from knowledge_distiller.transcript import (
+    format_timestamp,
+    render_transcript,
+    transcript_file_name,
+)
 from knowledge_distiller.transcript_cache import (
     CachedTranscript,
     TranscriptCache,
@@ -39,7 +43,7 @@ LONG_VIDEO_SECONDS = 3 * 3600
 
 @dataclass(frozen=True)
 class Options:
-    """Behavior switches of a run. Later tickets add fields here."""
+    """Behavior switches of a run."""
 
     # Use Whisper even if suitable captions exist.
     transcribe: bool = False
@@ -49,7 +53,7 @@ class Options:
 
 @dataclass(frozen=True)
 class Adapters:
-    """The injected adapters. Later tickets add fields here."""
+    """The injected adapters."""
 
     video_source: VideoSource
     summarizer: Summarizer
@@ -59,8 +63,7 @@ class Adapters:
 
 @dataclass(frozen=True)
 class Folders:
-    """The folders the pipeline writes to. Later tickets fill these from the
-    configuration."""
+    """The folders the pipeline writes to."""
 
     # Transcript files of distilled Videos.
     transcripts: Path
@@ -78,12 +81,15 @@ def distill(
     today: date | None = None,
     on_result: Callable[[VideoResult], None] | None = None,
     on_progress: Callable[[str, str], None] | None = None,
+    on_notice: Callable[[str, str], None] | None = None,
 ) -> list[VideoResult]:
     """Distill each URL and return one result per URL, in input order.
 
     A failure for one Video never aborts the others. `on_result` is called
     with each result as soon as it is known; `on_progress` with the URL and a
-    short description of the step that is starting.
+    short description of the step that is starting; `on_notice` with the URL
+    and a complete sentence for a warning or an observation (e.g. a cache
+    entry that was ignored).
     """
     run = _Run(
         options,
@@ -91,6 +97,7 @@ def distill(
         folders,
         today or date.today(),
         on_progress or (lambda url, step: None),
+        on_notice or (lambda url, text: None),
     )
     results = []
     for url in urls:
@@ -120,6 +127,7 @@ class _Run:
         folders: Folders,
         today: date,
         progress: Callable[[str, str], None],
+        notice: Callable[[str, str], None],
     ) -> None:
         self._options = options
         self._adapters = adapters
@@ -127,6 +135,7 @@ class _Run:
         self._cache = TranscriptCache(folders.cache)
         self._today = today
         self._progress = progress
+        self._notice = notice
         # Videos written during this run: even with --force, a Video submitted
         # twice in one batch (e.g. in two URL forms) is only regenerated once.
         self._written_now: set[str] = set()
@@ -214,13 +223,13 @@ class _Run:
     def _warn_if_long(self, url: str, metadata: VideoMetadata) -> None:
         if metadata.duration_seconds <= LONG_VIDEO_SECONDS:
             return
-        hours = metadata.duration_seconds / 3600
         warning = (
-            f"Video is {hours:.1f} hours long (over {LONG_VIDEO_SECONDS // 3600}); "
-            "processing it in one piece, which can take very long"
+            f"Video is {format_timestamp(metadata.duration_seconds)} long "
+            f"(over {LONG_VIDEO_SECONDS // 3600} hours); processing without "
+            "chunking may take a long time"
         )
         self._warnings.append(warning)
-        self._progress(url, f"warning: {warning}")
+        self._notice(url, f"warning: {warning}")
 
     def _skip_result(
         self, url: str, video_id: str, existing: list[Path]
@@ -301,7 +310,7 @@ class _Run:
         try:
             cached = self._cache.load(video_id)
         except TranscriptCacheError as error:
-            self._progress(url, f"ignoring unusable cached Transcript ({error})")
+            self._notice(url, f"ignoring unusable cached Transcript ({error})")
             cached = None
         if cached and self._cached_matches_request(url, cached):
             self._progress(url, f"using cached Transcript ({cached.source.value})")
@@ -322,7 +331,7 @@ class _Run:
             )
         except (OSError, ValueError) as error:
             # The cache only speeds up a retry; the run itself can continue.
-            self._progress(url, f"could not cache Transcript: {error}")
+            self._notice(url, f"could not cache Transcript: {error}")
             self._warnings.append(f"could not cache Transcript: {error}")
         return transcript
 
@@ -331,12 +340,12 @@ class _Run:
             return True
         model = self._adapters.transcriber.model
         if cached.source is TranscriptSource.CAPTIONS:
-            self._progress(
+            self._notice(
                 url, "ignoring cached captions Transcript (--transcribe given)"
             )
             return False
         if cached.whisper_model != model:
-            self._progress(
+            self._notice(
                 url,
                 f"ignoring cached Transcript made with Whisper model "
                 f"{cached.whisper_model!r} (current: {model!r})",

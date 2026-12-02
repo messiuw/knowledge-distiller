@@ -10,6 +10,7 @@ from typing import Any, Protocol
 import yt_dlp
 
 from knowledge_distiller.models import CaptionTrack, Segment, VideoMetadata
+from knowledge_distiller.progress import CoarsePercent
 
 
 class VideoSourceError(Exception):
@@ -129,9 +130,13 @@ def _adapter_contract[**P, R](
 
 
 class YtDlpVideoSource:
-    """VideoSource backed by yt-dlp. Not unit tested; verified manually."""
+    """VideoSource backed by yt-dlp. Not unit tested; verified manually.
 
-    def __init__(self) -> None:
+    `on_progress` is told about the audio download in steps of 10 percent.
+    """
+
+    def __init__(self, on_progress: Callable[[str], None] | None = None) -> None:
+        self._on_progress = on_progress or (lambda message: None)
         self._info_cache: dict[str, dict[str, Any]] = {}
 
     def _info(self, video_id: str) -> dict[str, Any]:
@@ -196,6 +201,20 @@ class YtDlpVideoSource:
             raise VideoSourceError("caption download was empty")
         return _parse_json3(body)
 
+    def _download_hook(self) -> Callable[[dict[str, Any]], None]:
+        percent = CoarsePercent(
+            lambda value: self._on_progress(f"downloading audio: {value}%")
+        )
+
+        def hook(status: dict[str, Any]) -> None:
+            if status.get("status") != "downloading":
+                return
+            total = status.get("total_bytes") or status.get("total_bytes_estimate")
+            if total:
+                percent.update(100 * (status.get("downloaded_bytes") or 0) / total)
+
+        return hook
+
     @_adapter_contract("download audio")
     def download_audio(self, video_id: str, directory: Path) -> Path:
         options = {
@@ -206,6 +225,7 @@ class YtDlpVideoSource:
             "paths": {"home": str(directory)},
             "outtmpl": "%(id)s.%(ext)s",
             "noplaylist": True,
+            "progress_hooks": [self._download_hook()],
         }
         # Reuse the information already extracted for the metadata instead of
         # extracting again; process_ie_result may modify it, so pass a copy.

@@ -1,6 +1,7 @@
 from fakes import FakeDigestStore, FakeSummarizer, FakeTranscriber
 
-from knowledge_distiller.cli import main
+from knowledge_distiller.cli import _real_adapters, main
+from knowledge_distiller.config import Config
 from knowledge_distiller.models import CaptionTrack, Segment, VideoMetadata
 from knowledge_distiller.pipeline import Adapters
 from knowledge_distiller.video_source import VideoSourceError
@@ -181,5 +182,16 @@ def test_long_video_warning_is_printed_to_stderr_without_ellipsis(tmp_path, caps
 
     assert code == 0
     err = capsys.readouterr().err
-    assert "aaaaaaaaaaa: warning: Video is 4.0 hours long" in err
-    assert "one piece, which can take very long…" not in err
+    assert "aaaaaaaaaaa: warning: Video is 4:00:00 long (over 3 hours)" in err
+    assert "may take a long time\n" in err
+    assert "may take a long time…" not in err
+
+
+def test_real_adapters_receive_the_configured_notes_folder_and_whisper_model():
+    # Constructing the adapters must not do any I/O (no files, no processes).
+    config = Config(notes_folder="Videos", whisper_model="small")
+
+    adapters = _real_adapters(config)
+
+    assert adapters.digest_store._folder_name == "Videos"
+    assert adapters.transcriber.model == "small"

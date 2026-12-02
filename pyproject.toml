@@ -1,0 +1,40 @@
+[project]
+name = "knowledge-distiller"
+version = "0.1.0"
+description = "Turn a YouTube Video into a Digest in Apple Notes"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "yt-dlp",
+]
+
+[project.scripts]
+distill = "knowledge_distiller.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest",
+    "ruff",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["yt_dlp", "yt_dlp.*"]
+ignore_missing_imports = true

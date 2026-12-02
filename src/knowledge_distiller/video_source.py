@@ -1,7 +1,9 @@
 """VideoSource adapter: narrow interface plus the yt-dlp implementation."""
 
 import copy
+import functools
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -105,6 +107,27 @@ def _parse_json3(raw: bytes) -> list[Segment]:
     return segments
 
 
+def _adapter_contract[**P, R](
+    action: str,
+) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """Callers only ever see VideoSourceError: anything unexpected that a
+    method raises (e.g. an odd value in yt-dlp's information) is converted."""
+
+    def decorate(method: Callable[P, R]) -> Callable[P, R]:
+        @functools.wraps(method)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            try:
+                return method(*args, **kwargs)
+            except VideoSourceError:
+                raise
+            except Exception as error:
+                raise VideoSourceError(f"could not {action}: {error!r}") from error
+
+        return wrapper
+
+    return decorate
+
+
 class YtDlpVideoSource:
     """VideoSource backed by yt-dlp. Not unit tested; verified manually."""
 
@@ -129,6 +152,7 @@ class YtDlpVideoSource:
             self._info_cache[video_id] = info
         return self._info_cache[video_id]
 
+    @_adapter_contract("read Video information")
     def get_metadata(self, video_id: str) -> VideoMetadata:
         info = self._info(video_id)
         return VideoMetadata(
@@ -139,6 +163,7 @@ class YtDlpVideoSource:
             original_language=_original_language(info),
         )
 
+    @_adapter_contract("list caption tracks")
     def list_caption_tracks(self, video_id: str) -> list[CaptionTrack]:
         info = self._info(video_id)
         manual = [CaptionTrack(lang, True) for lang in info.get("subtitles") or {}]
@@ -147,6 +172,7 @@ class YtDlpVideoSource:
         ]
         return manual + auto
 
+    @_adapter_contract("read captions")
     def get_caption_segments(self, video_id: str, track: CaptionTrack) -> list[Segment]:
         info = self._info(video_id)
         section = "subtitles" if track.is_manual else "automatic_captions"
@@ -170,16 +196,8 @@ class YtDlpVideoSource:
             raise VideoSourceError("caption download was empty")
         return _parse_json3(body)
 
+    @_adapter_contract("download audio")
     def download_audio(self, video_id: str, directory: Path) -> Path:
-        try:
-            return self._download_audio(video_id, directory)
-        except VideoSourceError:
-            raise
-        except Exception as error:
-            # The adapter contract: callers only ever see VideoSourceError.
-            raise VideoSourceError(f"could not download audio: {error!r}") from error
-
-    def _download_audio(self, video_id: str, directory: Path) -> Path:
         options = {
             "logger": _QuietLogger(),
             "format": "bestaudio/best",

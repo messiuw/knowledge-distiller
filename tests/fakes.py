@@ -59,9 +59,10 @@ class FakeTranscriber:
     """Returns a canned WhisperResult; records the audio files it was given and
     whether they existed at that time."""
 
-    def __init__(self, segments=None, language="en", error=None):
+    def __init__(self, segments=None, language="en", error=None, model="fake-model"):
         self.segments = [Segment(0, "Whisper text.")] if segments is None else segments
         self.language = language
+        self.model = model
         self.error = error
         self.audio_files = []
         self.existed = []

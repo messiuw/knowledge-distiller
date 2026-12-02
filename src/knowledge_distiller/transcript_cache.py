@@ -2,19 +2,22 @@
 
 A Transcript is expensive to produce (Whisper), so it is cached as soon as it
 is obtained and kept until the Video is fully distilled. Only the Transcript
-itself is cached (segments, language, source); Video metadata is not, because
+itself is cached (segments, language, source, and the Whisper model for a
+Whisper Transcript); Video metadata is not, because
 the pipeline fetches it from the VideoSource on every run anyway (cheap, and
 the title in the file name stays current).
 """
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
 from knowledge_distiller.files import write_atomically
 from knowledge_distiller.models import Segment, TranscriptSource
 
-_FORMAT_VERSION = 1
+# Entries of another version are ignored like corrupt ones.
+_FORMAT_VERSION = 2
 
 
 class TranscriptCacheError(Exception):
@@ -26,6 +29,8 @@ class CachedTranscript:
     segments: list[Segment]
     language: str
     source: TranscriptSource
+    # The Whisper model that produced a Whisper Transcript, else None.
+    whisper_model: str | None = None
 
 
 class TranscriptCache:
@@ -38,18 +43,22 @@ class TranscriptCache:
         return self._directory / f"{video_id}.json"
 
     def store(self, video_id: str, transcript: CachedTranscript) -> None:
-        """Write the entry atomically. Raises OSError on failure."""
+        """Write the entry atomically. Raises OSError on failure, ValueError if
+        a timestamp is not a finite number."""
         data = {
             "version": _FORMAT_VERSION,
             "video_id": video_id,
             "language": transcript.language,
             "source": transcript.source.name,
+            "whisper_model": transcript.whisper_model,
             "segments": [
                 {"start_seconds": s.start_seconds, "text": s.text}
                 for s in transcript.segments
             ],
         }
-        write_atomically(self._path(video_id), json.dumps(data, ensure_ascii=False))
+        write_atomically(
+            self._path(video_id), json.dumps(data, ensure_ascii=False, allow_nan=False)
+        )
 
     def load(self, video_id: str) -> CachedTranscript | None:
         """The cached Transcript, or None if there is no entry.
@@ -67,6 +76,10 @@ class TranscriptCache:
             return _parse(text, video_id)
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise TranscriptCacheError(f"{path}: invalid entry ({error!r})") from error
+
+    def has_entry(self, video_id: str) -> bool:
+        """Whether a file for the Video exists, valid or not."""
+        return self._path(video_id).exists()
 
     def remove(self, video_id: str) -> None:
         """Delete the entry if present. Raises OSError on failure."""
@@ -86,12 +99,21 @@ def _parse(text: str, video_id: str) -> CachedTranscript:
     ]
     if not segments:
         raise ValueError("no segments")
-    return CachedTranscript(segments, language, TranscriptSource[data["source"]])
+    source = TranscriptSource[data["source"]]
+    whisper_model = data["whisper_model"]
+    if source is TranscriptSource.WHISPER:
+        if not isinstance(whisper_model, str) or not whisper_model:
+            raise ValueError("missing Whisper model")
+    elif whisper_model is not None:
+        raise ValueError("Whisper model given for a captions Transcript")
+    return CachedTranscript(segments, language, source, whisper_model)
 
 
 def _number(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise TypeError("start_seconds is not a number")
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("start_seconds is not a finite, non-negative number")
     return value
 
 

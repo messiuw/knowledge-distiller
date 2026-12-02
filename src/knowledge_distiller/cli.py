@@ -7,7 +7,8 @@ from pathlib import Path
 
 from knowledge_distiller.digest_store import AppleNotesDigestStore
 from knowledge_distiller.models import ResultStatus, VideoResult
-from knowledge_distiller.pipeline import Adapters, Options, distill
+from knowledge_distiller.paths import TRANSCRIPT_CACHE_DIR
+from knowledge_distiller.pipeline import Adapters, Folders, Options, distill
 from knowledge_distiller.summarizer import ClaudeSummarizer
 from knowledge_distiller.transcriber import WhisperCppTranscriber
 from knowledge_distiller.urls import InvalidVideoUrl, extract_video_id
@@ -18,7 +19,9 @@ DEFAULT_TRANSCRIPT_DIR = (
     / "Library/Mobile Documents/com~apple~CloudDocs"
     / "Knowledge Distiller/Transcripts"
 )
-DEFAULT_CACHE_DIR = Path.home() / "Library/Caches/knowledge-distiller/transcripts"
+DEFAULT_FOLDERS = Folders(
+    transcripts=DEFAULT_TRANSCRIPT_DIR, cache=TRANSCRIPT_CACHE_DIR
+)
 DEFAULT_NOTES_FOLDER = "Knowledge Distiller"
 
 
@@ -52,12 +55,11 @@ def _print_progress(url: str, step: str) -> None:
 def main(
     argv: Sequence[str] | None = None,
     adapters: Adapters | None = None,
-    transcript_dir: Path = DEFAULT_TRANSCRIPT_DIR,
-    cache_dir: Path = DEFAULT_CACHE_DIR,
+    folders: Folders = DEFAULT_FOLDERS,
 ) -> int:
     """Run the CLI and return the exit code: 1 if any Video failed, else 0.
 
-    `adapters`, `transcript_dir` and `cache_dir` are injectable for tests.
+    `adapters` and `folders` are injectable for tests.
     """
     parser = argparse.ArgumentParser(
         prog="distill",
@@ -81,8 +83,7 @@ def main(
         args.urls,
         Options(transcribe=args.transcribe, force=args.force),
         adapters or _real_adapters(),
-        transcript_dir=transcript_dir,
-        cache_dir=cache_dir,
+        folders,
         on_result=_print_result,
         on_progress=_print_progress,
     )

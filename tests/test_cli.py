@@ -2,7 +2,7 @@ from fakes import FakeDigestStore, FakeSummarizer, FakeTranscriber
 
 from knowledge_distiller.cli import main
 from knowledge_distiller.models import CaptionTrack, Segment, VideoMetadata
-from knowledge_distiller.pipeline import Adapters
+from knowledge_distiller.pipeline import Adapters, Folders
 from knowledge_distiller.video_source import VideoSourceError
 
 
@@ -35,8 +35,7 @@ def run(args, tmp_path):
             digest_store=FakeDigestStore(),
             transcriber=FakeTranscriber(language="de"),
         ),
-        transcript_dir=tmp_path / "transcripts",
-        cache_dir=tmp_path / "cache",
+        folders=Folders(tmp_path / "transcripts", tmp_path / "cache"),
     )
 
 

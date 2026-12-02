@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from knowledge_distiller.models import Segment, WhisperResult
+from knowledge_distiller.paths import WHISPER_MODEL_DIR
 
 DEFAULT_MODEL = "large-v3-turbo"
-DEFAULT_CACHE_DIR = Path.home() / "Library/Caches/knowledge-distiller"
 _MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{}.bin"
 
 
@@ -21,6 +21,10 @@ class TranscriberError(Exception):
 
 
 class Transcriber(Protocol):
+    # Name of the Whisper model; a cached Transcript is only reused for the
+    # model that produced it.
+    model: str
+
     def transcribe(self, audio_file: Path) -> WhisperResult:
         """Transcribe an audio file into timestamped segments and the detected
         language. Raises TranscriberError."""
@@ -39,10 +43,10 @@ class WhisperCppTranscriber:
     def __init__(
         self,
         model: str = DEFAULT_MODEL,
-        cache_dir: Path = DEFAULT_CACHE_DIR,
+        cache_dir: Path = WHISPER_MODEL_DIR,
         on_progress: Callable[[str], None] | None = None,
     ) -> None:
-        self._model = model
+        self.model = model
         self._cache_dir = cache_dir
         self._on_progress = on_progress or (lambda step: None)
 
@@ -123,15 +127,15 @@ class WhisperCppTranscriber:
             raise TranscriberError(message)
 
     def _ensure_model(self) -> Path:
-        path = self._cache_dir / f"ggml-{self._model}.bin"
+        path = self._cache_dir / f"ggml-{self.model}.bin"
         if path.exists():
             return path
-        url = _MODEL_URL.format(self._model)
+        url = _MODEL_URL.format(self.model)
         # A fixed name, overwritten on retry, so killed runs leave at most one
         # stale partial file (the model is about 1.6 GB).
         partial_path = path.with_name(path.name + ".part")
         self._on_progress(
-            f"downloading Whisper model {self._model!r} (first use only, "
+            f"downloading Whisper model {self.model!r} (first use only, "
             "this can take a while)"
         )
         try:
@@ -150,7 +154,7 @@ class WhisperCppTranscriber:
                 raise
         except (OSError, http.client.HTTPException, TranscriberError) as error:
             raise TranscriberError(
-                f"could not download the Whisper model {self._model!r} from "
+                f"could not download the Whisper model {self.model!r} from "
                 f"{url} into {self._cache_dir}: {error}"
             ) from error
         return path

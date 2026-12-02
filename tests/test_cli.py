@@ -35,7 +35,8 @@ def run(args, tmp_path):
             digest_store=FakeDigestStore(),
             transcriber=FakeTranscriber(language="de"),
         ),
-        transcript_dir=tmp_path,
+        transcript_dir=tmp_path / "transcripts",
+        cache_dir=tmp_path / "cache",
     )
 
 
@@ -60,7 +61,7 @@ def test_exit_code_is_non_zero_when_a_video_fails_and_failure_goes_to_stderr(
 def test_transcribe_flag_forces_whisper(tmp_path):
     code = run(["--transcribe", "https://youtu.be/aaaaaaaaaaa"], tmp_path)
 
-    [file] = tmp_path.iterdir()
+    [file] = (tmp_path / "transcripts").iterdir()
     assert code == 0
     text = file.read_text(encoding="utf-8")
     assert "- Source: Whisper" in text
@@ -90,4 +91,4 @@ def test_skipped_video_exits_zero_and_force_regenerates(tmp_path, capsys):
 
     assert code == 0
     assert capsys.readouterr().out.startswith("created: aaaaaaaaaaa")
-    assert len(list(tmp_path.iterdir())) == 1
+    assert len(list((tmp_path / "transcripts").iterdir())) == 1

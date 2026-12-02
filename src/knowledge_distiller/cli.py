@@ -18,6 +18,7 @@ DEFAULT_TRANSCRIPT_DIR = (
     / "Library/Mobile Documents/com~apple~CloudDocs"
     / "Knowledge Distiller/Transcripts"
 )
+DEFAULT_CACHE_DIR = Path.home() / "Library/Caches/knowledge-distiller/transcripts"
 DEFAULT_NOTES_FOLDER = "Knowledge Distiller"
 
 
@@ -52,10 +53,11 @@ def main(
     argv: Sequence[str] | None = None,
     adapters: Adapters | None = None,
     transcript_dir: Path = DEFAULT_TRANSCRIPT_DIR,
+    cache_dir: Path = DEFAULT_CACHE_DIR,
 ) -> int:
     """Run the CLI and return the exit code: 1 if any Video failed, else 0.
 
-    `adapters` and `transcript_dir` are injectable for tests.
+    `adapters`, `transcript_dir` and `cache_dir` are injectable for tests.
     """
     parser = argparse.ArgumentParser(
         prog="distill",
@@ -80,6 +82,7 @@ def main(
         Options(transcribe=args.transcribe, force=args.force),
         adapters or _real_adapters(),
         transcript_dir=transcript_dir,
+        cache_dir=cache_dir,
         on_result=_print_result,
         on_progress=_print_progress,
     )

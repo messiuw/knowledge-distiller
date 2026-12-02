@@ -1,6 +1,5 @@
 """The Distill pipeline: the single seam between the CLI and the adapters."""
 
-import os
 import shutil
 import tempfile
 from collections.abc import Callable, Sequence
@@ -14,6 +13,7 @@ from knowledge_distiller.digest import (
     validate_summarizer_output,
 )
 from knowledge_distiller.digest_store import DigestStore, DigestStoreError
+from knowledge_distiller.files import write_atomically
 from knowledge_distiller.models import (
     CaptionTrack,
     ResultStatus,
@@ -25,6 +25,11 @@ from knowledge_distiller.models import (
 from knowledge_distiller.summarizer import Summarizer, SummarizerError
 from knowledge_distiller.transcriber import Transcriber, TranscriberError
 from knowledge_distiller.transcript import render_transcript, transcript_file_name
+from knowledge_distiller.transcript_cache import (
+    CachedTranscript,
+    TranscriptCache,
+    TranscriptCacheError,
+)
 from knowledge_distiller.urls import InvalidVideoUrl, extract_video_id
 from knowledge_distiller.video_source import VideoSource, VideoSourceError
 
@@ -55,6 +60,7 @@ def distill(
     adapters: Adapters,
     *,
     transcript_dir: Path,
+    cache_dir: Path,
     today: date | None = None,
     on_result: Callable[[VideoResult], None] | None = None,
     on_progress: Callable[[str, str], None] | None = None,
@@ -64,6 +70,9 @@ def distill(
     A failure for one Video never aborts the others. `on_result` is called
     with each result as soon as it is known; `on_progress` with the URL and a
     short description of the step that is starting.
+
+    `cache_dir` holds finished Transcripts of Videos that are not yet fully
+    distilled, so a retry after a failure does not transcribe again.
     """
     today = today or date.today()
     progress = on_progress or (lambda url, step: None)
@@ -73,7 +82,14 @@ def distill(
     written_now: set[str] = set()
     for url in urls:
         result = _distill_one(
-            url, options, adapters, transcript_dir, today, progress, written_now
+            url,
+            options,
+            adapters,
+            transcript_dir,
+            TranscriptCache(cache_dir),
+            today,
+            progress,
+            written_now,
         )
         if result.status is ResultStatus.CREATED and result.video_id:
             written_now.add(result.video_id)
@@ -106,6 +122,7 @@ def _distill_one(
     options: Options,
     adapters: Adapters,
     transcript_dir: Path,
+    cache: TranscriptCache,
     today: date,
     progress: Callable[[str, str], None],
     written_now: set[str],
@@ -122,14 +139,16 @@ def _distill_one(
         return _failed(url, f"could not read Transcript folder: {error}", video_id)
     skipped = _skip_result(url, video_id, existing, options, written_now)
     if skipped:
+        # Already distilled: a cache entry left by an earlier failed run is stale.
+        _discard_cache_entry(cache, video_id, url, progress)
         return skipped
 
     source = adapters.video_source
     try:
         progress(url, "reading Video information")
         metadata = source.get_metadata(video_id)
-        segments, language, transcript_source = _get_transcript(
-            url, video_id, metadata, options, adapters, progress
+        segments, language, transcript_source = _get_cached_or_new_transcript(
+            url, video_id, metadata, options, adapters, cache, progress
         )
         progress(url, "summarizing")
         raw_summary = adapters.summarizer.summarize(metadata, segments)
@@ -180,6 +199,10 @@ def _distill_one(
     # earlier runs (their name may differ if title or date changed).
     stuck = _replace_transcript_files(path, existing)
     message = str(path)
+    try:
+        cache.remove(video_id)
+    except OSError as error:
+        message += f" (warning: could not remove cached Transcript: {error})"
     if stuck:
         names = ", ".join(old.name for old in stuck)
         message += f" (warning: could not remove old Transcript file(s): {names})"
@@ -261,6 +284,55 @@ def _ensure_writable_dir(directory: Path) -> None:
         raise TranscriptDirError(f"{directory}: {error}") from error
 
 
+def _discard_cache_entry(
+    cache: TranscriptCache,
+    video_id: str,
+    url: str,
+    progress: Callable[[str, str], None],
+) -> None:
+    try:
+        cache.remove(video_id)
+    except OSError as error:
+        progress(url, f"could not remove cached Transcript: {error}")
+
+
+def _get_cached_or_new_transcript(
+    url: str,
+    video_id: str,
+    metadata: VideoMetadata,
+    options: Options,
+    adapters: Adapters,
+    cache: TranscriptCache,
+    progress: Callable[[str, str], None],
+) -> tuple[list[Segment], str, TranscriptSource]:
+    """The cached Transcript if usable, else a new one, which is cached at once.
+
+    `--transcribe` does not reuse a cached captions Transcript (it asks for
+    Whisper); a cached Whisper Transcript is what it would produce anyway.
+    An unreadable or invalid entry is ignored and replaced.
+    """
+    try:
+        cached = cache.load(video_id)
+    except TranscriptCacheError as error:
+        progress(url, f"ignoring unusable cached Transcript ({error})")
+        cached = None
+    if cached and options.transcribe and cached.source is TranscriptSource.CAPTIONS:
+        progress(url, "ignoring cached captions Transcript (--transcribe given)")
+    elif cached:
+        progress(url, f"using cached Transcript ({cached.source.value})")
+        return cached.segments, cached.language, cached.source
+
+    segments, language, transcript_source = _get_transcript(
+        url, video_id, metadata, options, adapters, progress
+    )
+    try:
+        cache.store(video_id, CachedTranscript(segments, language, transcript_source))
+    except OSError as error:
+        # The cache only speeds up a retry; the run itself can continue.
+        progress(url, f"could not cache Transcript: {error}")
+    return segments, language, transcript_source
+
+
 class NoSpeechError(Exception):
     """Whisper found no speech in the audio."""
 
@@ -333,16 +405,5 @@ def _write_transcript(
     segments: list[Segment],
 ) -> Path:
     text = render_transcript(metadata, language, source, segments)
-    _write_atomically(path, text)
+    write_atomically(path, text)
     return path
-
-
-def _write_atomically(path: Path, text: str) -> None:
-    """Write via a temporary file so no half-written Transcript is left."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    try:
-        temporary.write_text(text, encoding="utf-8")
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)

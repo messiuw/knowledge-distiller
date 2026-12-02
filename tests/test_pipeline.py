@@ -70,6 +70,7 @@ def run(
     store=None,
     transcriber=None,
     options=None,
+    cache_dir=None,
     **kwargs,
 ):
     return distill(
@@ -82,6 +83,7 @@ def run(
             transcriber=transcriber or FakeTranscriber(),
         ),
         transcript_dir=transcript_dir,
+        cache_dir=cache_dir or transcript_dir.with_name(transcript_dir.name + "-cache"),
         today=TODAY,
         **kwargs,
     )
@@ -750,6 +752,7 @@ def test_distilled_video_is_skipped_without_touching_any_adapter(tmp_path):
         Options(),
         Adapters(ForbiddenVideoSource(), summarizer, store, transcriber),
         transcript_dir=tmp_path,
+        cache_dir=tmp_path.with_name(tmp_path.name + "-cache"),
         today=TODAY,
     )
 
@@ -777,6 +780,7 @@ def test_skip_works_for_every_url_form(tmp_path):
             FakeTranscriber(),
         ),
         transcript_dir=tmp_path,
+        cache_dir=tmp_path.with_name(tmp_path.name + "-cache"),
         today=TODAY,
     )
 
@@ -945,6 +949,7 @@ def test_icloud_placeholder_counts_as_distilled(tmp_path):
             FakeTranscriber(),
         ),
         transcript_dir=tmp_path,
+        cache_dir=tmp_path.with_name(tmp_path.name + "-cache"),
         today=TODAY,
     )
 
@@ -1033,3 +1038,329 @@ def test_old_transcript_removal_failure_is_a_warning_and_tries_all_files(
     # The repeated URL in the batch is not redone.
     assert results[1].status is ResultStatus.SKIPPED
     assert len(summarizer.calls) == 1
+
+
+# --- mixed batches ---------------------------------------------------------
+
+
+def test_mixed_batch_gives_one_correct_result_per_url_in_order(tmp_path):
+    source = FakeVideoSource()
+    for video_id in ("aaaaaaaaaaa", "ccccccccccc", "ddddddddddd"):
+        source.add(video_id, captions=[Segment(0, "Hi.")])
+    source.broken.add("ddddddddddd")
+    store = FakeDigestStore()
+    run(source, [url("aaaaaaaaaaa")], tmp_path, store=store)  # already distilled
+
+    urls = [
+        url("ccccccccccc"),
+        "https://example.com/not-youtube",
+        url("aaaaaaaaaaa"),
+        url("ddddddddddd"),
+    ]
+    reported = []
+    results = run(source, urls, tmp_path, store=store, on_result=reported.append)
+
+    assert [r.url for r in results] == urls
+    assert [r.status for r in results] == [
+        ResultStatus.CREATED,
+        ResultStatus.FAILED,
+        ResultStatus.SKIPPED,
+        ResultStatus.FAILED,
+    ]
+    assert results[1].video_id is None
+    assert results[3].video_id == "ddddddddddd"
+    assert "video unavailable" in results[3].message
+    assert reported == results
+    assert set(store.digests) == {"aaaaaaaaaaa", "ccccccccccc"}
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+# --- Transcript cache ------------------------------------------------------
+
+
+def cache_files(cache_dir):
+    return sorted(cache_dir.iterdir()) if cache_dir.is_dir() else []
+
+
+class CountingVideoSource(FakeVideoSource):
+    def __init__(self):
+        super().__init__()
+        self.caption_calls = 0
+        self.track_calls = 0
+
+    def list_caption_tracks(self, video_id):
+        self.track_calls += 1
+        return super().list_caption_tracks(video_id)
+
+    def get_caption_segments(self, video_id, track):
+        self.caption_calls += 1
+        return super().get_caption_segments(video_id, track)
+
+
+def whisper_source():
+    source = CountingVideoSource()
+    source.add("aaaaaaaaaaa", title="Cached")  # no captions: Whisper is needed
+    return source
+
+
+def test_failed_summarizer_writes_nothing_and_keeps_the_cache(tmp_path):
+    source, store = digest_for()
+    cache = tmp_path / "cache"
+
+    [result] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        tmp_path / "transcripts",
+        FakeSummarizer(error="boom"),
+        store,
+        cache_dir=cache,
+    )
+
+    assert result.status is ResultStatus.FAILED
+    assert store.notes == []
+    assert not (tmp_path / "transcripts").exists() or not list(
+        (tmp_path / "transcripts").iterdir()
+    )
+    assert [f.name for f in cache_files(cache)] == ["aaaaaaaaaaa.json"]
+
+
+def test_failed_digest_store_writes_nothing_and_keeps_the_cache(tmp_path):
+    source, _ = digest_for()
+    store = FakeDigestStore(error="Notes down")
+    cache = tmp_path / "cache"
+
+    [result] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        tmp_path / "transcripts",
+        store=store,
+        cache_dir=cache,
+    )
+
+    assert result.status is ResultStatus.FAILED
+    assert store.notes == []
+    assert list((tmp_path / "transcripts").iterdir()) == []
+    assert [f.name for f in cache_files(cache)] == ["aaaaaaaaaaa.json"]
+
+
+def test_retry_uses_cached_whisper_transcript_without_transcribing(tmp_path):
+    source = whisper_source()
+    transcriber = FakeTranscriber(
+        [Segment(0, "First."), Segment(7.5, "Second.")], language="de"
+    )
+    transcripts, cache = tmp_path / "transcripts", tmp_path / "cache"
+    [first] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        transcripts,
+        FakeSummarizer(error="boom"),
+        transcriber=transcriber,
+        cache_dir=cache,
+    )
+    assert first.status is ResultStatus.FAILED
+    assert len(source.audio_dirs) == 1
+    calls = (source.track_calls, source.caption_calls)
+
+    progress = []
+    summarizer = FakeSummarizer()
+    [second] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        transcripts,
+        summarizer,
+        transcriber=transcriber,
+        cache_dir=cache,
+        on_progress=lambda u, step: progress.append(step),
+    )
+
+    assert second.status is ResultStatus.CREATED
+    assert len(transcriber.audio_files) == 1  # not transcribed again
+    assert len(source.audio_dirs) == 1  # no second download
+    assert (source.track_calls, source.caption_calls) == calls
+    assert any("using cached Transcript" in step for step in progress)
+    assert summarizer.calls[0][1] == [Segment(0, "First."), Segment(7.5, "Second.")]
+    [file] = transcripts.iterdir()
+    text = file.read_text(encoding="utf-8")
+    assert "- Language: de" in text and "- Source: Whisper" in text
+    assert "First. Second." in text
+
+
+def test_retry_uses_cached_captions_without_fetching_them_again(tmp_path):
+    source = CountingVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "Cap.")])
+    transcripts, cache = tmp_path / "transcripts", tmp_path / "cache"
+    run(
+        source,
+        [url("aaaaaaaaaaa")],
+        transcripts,
+        FakeSummarizer(error="boom"),
+        cache_dir=cache,
+    )
+    calls = (source.track_calls, source.caption_calls)
+
+    [result] = run(source, [url("aaaaaaaaaaa")], transcripts, cache_dir=cache)
+
+    assert result.status is ResultStatus.CREATED
+    assert (source.track_calls, source.caption_calls) == calls
+    assert "- Source: captions" in next(transcripts.iterdir()).read_text("utf-8")
+
+
+def test_cache_entry_is_removed_after_full_success(tmp_path):
+    source, _ = digest_for()
+    cache = tmp_path / "cache"
+
+    [result] = run(
+        source, [url("aaaaaaaaaaa")], tmp_path / "transcripts", cache_dir=cache
+    )
+
+    assert result.status is ResultStatus.CREATED
+    assert cache_files(cache) == []
+
+
+def test_cache_is_kept_when_the_transcript_file_cannot_be_written(tmp_path):
+    source, _ = digest_for()
+    blocker = tmp_path / "transcripts"
+    blocker.write_text("a file, not a folder")
+    cache = tmp_path / "cache"
+
+    [result] = run(source, [url("aaaaaaaaaaa")], blocker, cache_dir=cache)
+
+    assert result.status is ResultStatus.FAILED
+    assert [f.name for f in cache_files(cache)] == ["aaaaaaaaaaa.json"]
+
+
+def seed_failed_run(source, transcripts, cache, options=None, transcriber=None):
+    run(
+        source,
+        [url("aaaaaaaaaaa")],
+        transcripts,
+        FakeSummarizer(error="boom"),
+        transcriber=transcriber,
+        options=options,
+        cache_dir=cache,
+    )
+
+
+def test_transcribe_ignores_a_cached_captions_transcript(tmp_path):
+    source = CountingVideoSource()
+    source.add("aaaaaaaaaaa", captions=[Segment(0, "Cap.")])
+    transcripts, cache = tmp_path / "transcripts", tmp_path / "cache"
+    seed_failed_run(source, transcripts, cache)
+    transcriber = FakeTranscriber([Segment(0, "Whisper says.")])
+
+    [result] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        transcripts,
+        transcriber=transcriber,
+        options=Options(transcribe=True),
+        cache_dir=cache,
+    )
+
+    assert result.status is ResultStatus.CREATED
+    assert len(transcriber.audio_files) == 1
+    assert "- Source: Whisper" in next(transcripts.iterdir()).read_text("utf-8")
+
+
+def test_transcribe_may_reuse_a_cached_whisper_transcript(tmp_path):
+    source = whisper_source()
+    transcripts, cache = tmp_path / "transcripts", tmp_path / "cache"
+    transcriber = FakeTranscriber()
+    seed_failed_run(source, transcripts, cache, transcriber=transcriber)
+
+    [result] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        transcripts,
+        transcriber=transcriber,
+        options=Options(transcribe=True),
+        cache_dir=cache,
+    )
+
+    assert result.status is ResultStatus.CREATED
+    assert len(transcriber.audio_files) == 1
+
+
+def test_force_alone_may_reuse_the_cache(tmp_path):
+    source = whisper_source()
+    transcripts, cache = tmp_path / "transcripts", tmp_path / "cache"
+    transcriber = FakeTranscriber()
+    seed_failed_run(source, transcripts, cache, transcriber=transcriber)
+
+    [result] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        transcripts,
+        transcriber=transcriber,
+        options=Options(force=True),
+        cache_dir=cache,
+    )
+
+    assert result.status is ResultStatus.CREATED
+    assert len(transcriber.audio_files) == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"not json at all",
+        b"\xff\xfe binary",
+        b"{}",
+        b'{"version": 1, "video_id": "aaaaaaaaaaa", "language": "en",'
+        b' "source": "WHISPER", "segments": []}',
+        b'{"version": 1, "video_id": "bbbbbbbbbbb", "language": "en",'
+        b' "source": "WHISPER", "segments": [{"start_seconds": 0, "text": "x"}]}',
+        b'{"version": 1, "video_id": "aaaaaaaaaaa", "language": "en",'
+        b' "source": "NOPE", "segments": [{"start_seconds": 0, "text": "x"}]}',
+        b'{"version": 1, "video_id": "aaaaaaaaaaa", "language": "en",'
+        b' "source": "WHISPER", "segments": [{"start_seconds": "0", "text": 1}]}',
+    ],
+)
+def test_corrupt_cache_entry_is_ignored_and_the_video_processed_normally(
+    tmp_path, content
+):
+    source = whisper_source()
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "aaaaaaaaaaa.json").write_bytes(content)
+    transcriber = FakeTranscriber([Segment(0, "Fresh.")])
+    progress = []
+
+    [result] = run(
+        source,
+        [url("aaaaaaaaaaa")],
+        tmp_path / "transcripts",
+        transcriber=transcriber,
+        cache_dir=cache,
+        on_progress=lambda u, step: progress.append(step),
+    )
+
+    assert result.status is ResultStatus.CREATED
+    assert len(transcriber.audio_files) == 1
+    assert any("ignoring unusable cached Transcript" in step for step in progress)
+    assert cache_files(cache) == []
+
+
+def test_unreadable_cache_entry_does_not_crash_the_batch(tmp_path):
+    source = whisper_source()
+    cache = tmp_path / "cache"
+    (cache / "aaaaaaaaaaa.json").mkdir(parents=True)  # a directory, not a file
+
+    [result] = run(
+        source, [url("aaaaaaaaaaa")], tmp_path / "transcripts", cache_dir=cache
+    )
+
+    assert result.status is ResultStatus.CREATED
+
+
+def test_skipped_video_does_not_use_and_discards_a_stale_cache_entry(tmp_path):
+    source = whisper_source()
+    transcripts, cache = tmp_path / "transcripts", tmp_path / "cache"
+    run(source, [url("aaaaaaaaaaa")], transcripts, cache_dir=cache)
+    cache.mkdir(exist_ok=True)
+    (cache / "aaaaaaaaaaa.json").write_text("stale")
+
+    [result] = run(source, [url("aaaaaaaaaaa")], transcripts, cache_dir=cache)
+
+    assert result.status is ResultStatus.SKIPPED
+    assert cache_files(cache) == []

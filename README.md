@@ -65,20 +65,26 @@ Each URL gets one result line (`created`, `skipped` or `failed` with reason); th
 
 On the first run, macOS asks whether the terminal may control Notes. Allow it (afterwards changeable under System Settings › Privacy & Security › Automation), otherwise writing the Digest fails.
 
-## Configuration
+## Konfiguration
 
-`distill` works without any configuration. To change the defaults, create `~/.config/knowledge-distiller/config.toml` (this exact path, also on macOS). All keys are optional strings:
+`distill` funktioniert ohne jede Konfiguration. Um die Standardwerte zu ändern, lege `~/.config/knowledge-distiller/config.toml` an (genau dieser Pfad, auch unter macOS). Alle Schlüssel sind optional und Zeichenketten; das Beispiel zeigt die Standardwerte:
 
 ```toml
-# Folder in Apple Notes (iCloud account) for the Digests.
+# Ordner in Apple Notes (iCloud-Account) für die Digests.
 notes_folder = "Knowledge Distiller"
-# Where Transcript files are written; "~" is expanded.
+# Ordner, in den die Transcript-Dateien geschrieben werden; "~" wird aufgelöst.
 transcript_folder = "~/Library/Mobile Documents/com~apple~CloudDocs/Knowledge Distiller/Transcripts"
-# Whisper model, downloaded as ggml-<name>.bin on first use.
+# Whisper-Modell, wird beim ersten Gebrauch als ggml-<name>.bin heruntergeladen.
 whisper_model = "large-v3-turbo"
 ```
 
-Invalid TOML, unknown keys and values of the wrong type are reported with the file and key name, and `distill` exits with code 2 without processing anything. Cached Transcripts made with a different Whisper model are not reused with `--transcribe`.
+Regeln für die Werte:
+
+- Leerzeichen am Anfang und Ende eines Werts werden entfernt; ein leerer Wert ist ein Fehler.
+- `transcript_folder` muss nach dem Auflösen von `~` ein absoluter Pfad sein; relative Pfade werden abgelehnt.
+- `whisper_model` darf nur Buchstaben, Ziffern, `.`, `-` und `_` enthalten und muss mit einem Buchstaben oder einer Ziffer beginnen.
+
+Ungültiges TOML, unbekannte Schlüssel, falsche Typen und Verstöße gegen diese Regeln werden mit Datei- und Schlüsselnamen gemeldet; `distill` endet dann mit Exit-Code 2, ohne ein Video zu verarbeiten. Mit einem anderen Whisper-Modell erzeugte Transcripts im Cache werden bei `--transcribe` nicht wiederverwendet.
 
 ## Development
 

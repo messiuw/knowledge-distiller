@@ -8,9 +8,6 @@ from html import escape
 
 from knowledge_distiller.transcript import format_timestamp
 
-MIN_KEY_POINTS = 5
-MAX_KEY_POINTS = 10
-
 _TIMESTAMP = re.compile(r"\[?(?:(\d+):)?(\d{1,2}):(\d{2})\]?")
 
 
@@ -42,8 +39,11 @@ class InvalidSummaryError(ValueError):
     """Raised when Summarizer output does not hold a usable SummarizerResult and Key Points."""
 
 
-def parse_summarizer_output(output: str, duration_seconds: int) -> SummarizerResult:
-    """Parse the JSON object in Summarizer output, tolerating surrounding prose or code fences."""
+def parse_summarizer_output(
+    output: str, duration_seconds: int, min_key_points: int, max_key_points: int
+) -> SummarizerResult:
+    """Parse the JSON object in Summarizer output, tolerating surrounding prose or code fences.
+    The number of Key Points must be within the given bounds."""
     start, end = output.find("{"), output.rfind("}")
     if start == -1 or end < start:
         raise InvalidSummaryError("no JSON object found")
@@ -60,9 +60,9 @@ def parse_summarizer_output(output: str, duration_seconds: int) -> SummarizerRes
     points = data.get("key_points")
     if not isinstance(points, list):
         raise InvalidSummaryError("key_points is not a list")
-    if not MIN_KEY_POINTS <= len(points) <= MAX_KEY_POINTS:
+    if not min_key_points <= len(points) <= max_key_points:
         raise InvalidSummaryError(
-            f"expected {MIN_KEY_POINTS} to {MAX_KEY_POINTS} key points, got {len(points)}"
+            f"expected {min_key_points} to {max_key_points} key points, got {len(points)}"
         )
     return SummarizerResult(
         summary=summary.strip(),

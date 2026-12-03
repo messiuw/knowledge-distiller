@@ -17,7 +17,7 @@ Two to three sentences, always in German, stating what a Video is about and its 
 _Avoid_: TL;DR, abstract
 
 **Key Point**:
-One of the five to ten most important statements of a Video, in German, linked to the moment in the Video where it is made.
+One of the most important statements of a Video (five to ten by default, configurable), in German, linked to the moment in the Video where it is made.
 _Avoid_: Takeaway, highlight, bullet
 
 **Digest**:

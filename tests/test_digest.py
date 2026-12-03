@@ -164,3 +164,31 @@ def test_digest_store_failure_writes_no_transcript_file(tmp_path: Path) -> None:
     assert result.status is VideoStatus.FAILED
     assert result.reason == "Could not write Digest: Notes is not reachable"
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("points", "status"),
+    [
+        (3, VideoStatus.CREATED),
+        (4, VideoStatus.CREATED),
+        (2, VideoStatus.FAILED),
+        (5, VideoStatus.FAILED),
+    ],
+)
+def test_enforces_configured_key_point_bounds(
+    tmp_path: Path, points: int, status: VideoStatus
+) -> None:
+    source = FakeVideoSource()
+    source.add("dQw4w9WgXcQ", tracks={MANUAL_EN: [Segment(0.0, "Hi.")]})
+    output = summary_output(key_points=five_points()[:points])
+
+    [result] = run(
+        source,
+        tmp_path,
+        "https://youtu.be/dQw4w9WgXcQ",
+        summarizer=FakeSummarizer(output),
+        min_key_points=3,
+        max_key_points=4,
+    )
+
+    assert result.status is status

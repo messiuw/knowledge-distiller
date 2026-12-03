@@ -1,6 +1,7 @@
 """The Distill pipeline: turns Video URLs into Digests and Transcript files."""
 
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from knowledge_distiller.transcript import (
     Segment,
     TranscriptHeader,
     TranscriptSource,
+    format_timestamp,
     render_transcript,
     transcript_file_name,
 )
@@ -129,6 +131,12 @@ class Options:
     force: bool = False
     """Distill Videos that were already distilled again, replacing their Digest and Transcript
     file."""
+    min_key_points: int = 5
+    max_key_points: int = 10
+    """Bounds for the number of Key Points in a Digest."""
+
+
+LONG_VIDEO_SECONDS = 3 * 3600
 
 
 class VideoStatus(Enum):
@@ -160,6 +168,7 @@ def distill(
     transcript_dir: Path,
     cache_dir: Path,
     today: date,
+    progress: Callable[[str], None],
 ) -> list[VideoResult]:
     """Distill every URL and return one result per URL, in input order. A failing Video never
     stops the others. cache_dir holds finished Transcripts until their Video is fully distilled,
@@ -173,6 +182,7 @@ def distill(
         transcript_dir,
         cache_dir,
         today,
+        progress,
     )
     return [run.distill_one(url) for url in urls]
 
@@ -198,6 +208,7 @@ class _Run:
     transcript_dir: Path
     cache_dir: Path
     today: date
+    progress: Callable[[str], None]
 
     def distill_one(self, url: str) -> VideoResult:
         video_id = extract_video_id(url)
@@ -211,6 +222,7 @@ class _Run:
                 video_id=video_id,
                 reason=f"Already distilled: {existing[0].name}",
             )
+        self._report(video_id, "Starting")
         try:
             path, warning = self._distill_video(video_id, existing)
         except _VideoFailed as failure:
@@ -228,17 +240,31 @@ class _Run:
             metadata = self.video_source.fetch_metadata(video_id)
         except VideoSourceError as error:
             raise _VideoFailed(str(error)) from error
+        if metadata.duration_seconds > LONG_VIDEO_SECONDS:
+            self._report(
+                video_id,
+                f"Warning: Video is {format_timestamp(metadata.duration_seconds)} long; "
+                "transcription and summarization may take a long time.",
+            )
         transcript = self._cached_transcript(video_id)
         if transcript is None:
             transcript = self._obtain_and_cache_transcript(metadata)
         file_name = transcript_file_name(self.today, metadata.title, video_id)
 
+        self._report(video_id, "Summarizing")
+        started = time.monotonic()
         try:
             output = self.summarizer.summarize(metadata, transcript)
         except SummarizerError as error:
             raise _VideoFailed(f"Summarization failed: {error}") from error
+        self._report(video_id, f"Summarized in {_elapsed(started)}")
         try:
-            result = parse_summarizer_output(output, metadata.duration_seconds)
+            result = parse_summarizer_output(
+                output,
+                metadata.duration_seconds,
+                self.options.min_key_points,
+                self.options.max_key_points,
+            )
         except InvalidSummaryError as error:
             raise _VideoFailed(f"Invalid Summarizer output: {error}") from error
         html = render_digest_html(
@@ -253,6 +279,7 @@ class _Run:
             result,
         )
         digest = Digest(video_id=video_id, title=metadata.title, html=html)
+        self._report(video_id, "Writing Digest")
         path = self.transcript_dir / file_name
         try:
             with _staged_file(path, transcript) as commit_transcript_file:
@@ -284,7 +311,9 @@ class _Run:
         for source in sources:
             path = _cache_path(self.cache_dir, video_id, source)
             try:
-                return path.read_text(encoding="utf-8")
+                transcript = path.read_text(encoding="utf-8")
+                self._report(video_id, "Using cached Transcript")
+                return transcript
             except FileNotFoundError:
                 continue
             except OSError as error:
@@ -342,6 +371,7 @@ class _Run:
         if not self.options.transcribe and metadata.language is not None:
             track = _original_language_captions(metadata.caption_tracks, metadata.language)
         if track is not None:
+            self._report(metadata.video_id, "Fetching captions")
             try:
                 segments = self.video_source.fetch_captions(metadata.video_id, track)
             except VideoSourceError as error:
@@ -353,14 +383,27 @@ class _Run:
 
     def _transcribe_audio(self, video_id: str) -> TranscriberResult:
         with tempfile.TemporaryDirectory(prefix="knowledge-distiller-") as directory:
+            self._report(video_id, "Downloading audio")
             try:
                 audio = self.video_source.download_audio(video_id, Path(directory))
             except VideoSourceError as error:
                 raise _VideoFailed(str(error)) from error
+            self._report(video_id, "Transcribing audio")
+            started = time.monotonic()
             try:
-                return self.transcriber.transcribe(audio)
+                transcribed = self.transcriber.transcribe(audio)
             except TranscriberError as error:
                 raise _VideoFailed(f"Transcription failed: {error}") from error
+            self._report(video_id, f"Transcribed in {_elapsed(started)}")
+            return transcribed
+
+    def _report(self, video_id: str, message: str) -> None:
+        self.progress(f"[{video_id}] {message}")
+
+
+def _elapsed(started: float) -> str:
+    minutes, seconds = divmod(int(time.monotonic() - started), 60)
+    return f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
 
 
 def _existing_transcript_files(transcript_dir: Path, video_id: str) -> list[Path]:

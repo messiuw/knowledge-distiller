@@ -5,18 +5,18 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
-class MissingTool:
+class RequiredTool:
     name: str
     install_command: str
 
 
 _REQUIRED_TOOLS = [
-    MissingTool("ffmpeg", "brew install ffmpeg"),
-    MissingTool("whisper-cli", "brew install whisper-cpp"),
-    MissingTool("claude", "curl -fsSL https://claude.ai/install.sh | bash"),
+    RequiredTool("ffmpeg", "brew install ffmpeg"),
+    RequiredTool("whisper-cli", "brew install whisper-cpp"),
+    RequiredTool("claude", "curl -fsSL https://claude.ai/install.sh | bash"),
 ]
 
 
-def find_missing_tools(which: Callable[[str], str | None]) -> list[MissingTool]:
+def find_missing_tools(which: Callable[[str], str | None]) -> list[RequiredTool]:
     """The required tools `which` cannot find, e.g. `shutil.which`."""
     return [tool for tool in _REQUIRED_TOOLS if which(tool.name) is None]

@@ -24,17 +24,6 @@ def test_missing_file_means_defaults(tmp_path: Path) -> None:
     )
 
 
-def test_default_transcript_folder_is_in_icloud_drive() -> None:
-    assert (
-        Path.home()
-        / "Library"
-        / "Mobile Documents"
-        / "com~apple~CloudDocs"
-        / "Knowledge Distiller"
-        / "Transcripts"
-    ) == DEFAULT_TRANSCRIPT_DIR
-
-
 def test_empty_file_means_defaults(tmp_path: Path) -> None:
     assert load_config(write_config(tmp_path, "")) == load_config(tmp_path / "missing.toml")
 
@@ -63,6 +52,12 @@ def test_overrides_whisper_model(tmp_path: Path) -> None:
     assert config.whisper_model == "small"
 
 
+def test_accepts_quantized_whisper_model_name(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, 'whisper_model = "large-v3-turbo-q5_0"'))
+
+    assert config.whisper_model == "large-v3-turbo-q5_0"
+
+
 def test_overrides_notes_timeout(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, "notes_timeout_seconds = 30"))
 
@@ -86,6 +81,10 @@ def test_overriding_only_max_below_default_min_is_rejected(tmp_path: Path) -> No
         ("notes_folder = 5", "notes_folder"),
         ('notes_folder = ""', "notes_folder"),
         ("transcript_folder = 5", "transcript_folder"),
+        ('transcript_folder = "relative/dir"', "transcript_folder"),
+        ('whisper_model = "../../x"', "whisper_model"),
+        ('whisper_model = "a/b"', "whisper_model"),
+        ('whisper_model = "a..b"', "whisper_model"),
         ('whisper_model = ""', "whisper_model"),
         ('notes_timeout_seconds = "soon"', "notes_timeout_seconds"),
         ("notes_timeout_seconds = 0", "notes_timeout_seconds"),

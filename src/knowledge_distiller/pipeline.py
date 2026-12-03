@@ -124,6 +124,10 @@ class DigestStore(Protocol):
         ...
 
 
+DEFAULT_MIN_KEY_POINTS = 5
+DEFAULT_MAX_KEY_POINTS = 10
+
+
 @dataclass(frozen=True)
 class Options:
     transcribe: bool = False
@@ -131,9 +135,10 @@ class Options:
     force: bool = False
     """Distill Videos that were already distilled again, replacing their Digest and Transcript
     file."""
-    min_key_points: int = 5
-    max_key_points: int = 10
-    """Bounds for the number of Key Points in a Digest."""
+    min_key_points: int = DEFAULT_MIN_KEY_POINTS
+    """Lower bound for the number of Key Points in a Digest."""
+    max_key_points: int = DEFAULT_MAX_KEY_POINTS
+    """Upper bound for the number of Key Points in a Digest."""
 
 
 LONG_VIDEO_SECONDS = 3 * 3600

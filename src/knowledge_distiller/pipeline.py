@@ -116,15 +116,24 @@ class Digest:
 class DigestStore(Protocol):
     def create(self, digest: Digest) -> None: ...
 
+    def replace(self, digest: Digest) -> None:
+        """Create the Digest and remove any existing Digest of the same Video. The new Digest is
+        stored first, so a failure never leaves the Video without one."""
+        ...
+
 
 @dataclass(frozen=True)
 class Options:
     transcribe: bool = False
     """Always transcribe the audio, even when suitable captions exist."""
+    force: bool = False
+    """Distill Videos that were already distilled again, replacing their Digest and Transcript
+    file."""
 
 
 class VideoStatus(Enum):
     CREATED = "created"
+    SKIPPED = "skipped"
     FAILED = "failed"
 
 
@@ -177,13 +186,21 @@ class _Run:
         video_id = extract_video_id(url)
         if video_id is None:
             return VideoResult(url, VideoStatus.FAILED, reason="Not a YouTube Video URL")
+        existing = _existing_transcript_files(self.transcript_dir, video_id)
+        if existing and not self.options.force:
+            return VideoResult(
+                url,
+                VideoStatus.SKIPPED,
+                video_id=video_id,
+                reason=f"Already distilled: {existing[0].name}",
+            )
         try:
-            path = self._distill_video(video_id)
+            path = self._distill_video(video_id, existing)
         except _VideoFailed as failure:
             return _failed(url, video_id, str(failure))
         return VideoResult(url, VideoStatus.CREATED, video_id=video_id, transcript_file=path)
 
-    def _distill_video(self, video_id: str) -> Path:
+    def _distill_video(self, video_id: str, existing_files: list[Path]) -> Path:
         try:
             metadata = self.video_source.fetch_metadata(video_id)
         except VideoSourceError as error:
@@ -227,10 +244,16 @@ class _Run:
         try:
             with _staged_file(path, transcript) as commit_transcript_file:
                 try:
-                    self.digest_store.create(digest)
+                    if existing_files:
+                        self.digest_store.replace(digest)
+                    else:
+                        self.digest_store.create(digest)
                 except DigestStoreError as error:
                     raise _VideoFailed(f"Could not write Digest: {error}") from error
                 commit_transcript_file()
+            for old_file in existing_files:
+                if old_file != path:
+                    old_file.unlink()
         except OSError as error:
             raise _VideoFailed(f"Could not write Transcript file: {error}") from error
         return path
@@ -261,6 +284,13 @@ class _Run:
                 return self.transcriber.transcribe(audio)
             except TranscriberError as error:
                 raise _VideoFailed(f"Transcription failed: {error}") from error
+
+
+def _existing_transcript_files(transcript_dir: Path, video_id: str) -> list[Path]:
+    """Transcript files of the Video, whatever their date or title."""
+    if not transcript_dir.is_dir():
+        return []
+    return sorted(transcript_dir.glob(f"*[[]{video_id}[]].md"))
 
 
 def _failed(url: str, video_id: str, reason: str) -> VideoResult:

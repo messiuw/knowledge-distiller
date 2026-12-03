@@ -33,11 +33,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="always transcribe the audio with Whisper, even when captions exist",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="distill Videos that were already distilled again, replacing Digest and Transcript",
+    )
     args = parser.parse_args(argv)
 
     results = distill(
         args.urls,
-        Options(transcribe=args.transcribe),
+        Options(transcribe=args.transcribe, force=args.force),
         video_source=YtDlpVideoSource(),
         transcriber=WhisperCppTranscriber(),
         summarizer=ClaudeSummarizer(),
@@ -53,6 +58,8 @@ def main(argv: list[str] | None = None) -> int:
 def _result_line(result: VideoResult) -> str:
     if result.status is VideoStatus.CREATED:
         return f"created  {result.video_id}  {result.transcript_file}"
+    if result.status is VideoStatus.SKIPPED:
+        return f"skipped  {result.video_id}  {result.reason}"
     return f"failed   {result.video_id or result.url}  {result.reason}"
 
 

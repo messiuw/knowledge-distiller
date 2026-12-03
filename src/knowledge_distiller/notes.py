@@ -22,16 +22,44 @@ on run argv
 end run
 """
 
+# Creates the new note first, then deletes the folder's other notes that mention the Video's
+# Transcript file name, so a failure never leaves the Video without a Digest.
+_REPLACE_NOTE = """\
+on run argv
+    set folderName to item 1 of argv
+    set noteBody to item 2 of argv
+    set marker to "[" & (item 3 of argv) & "].md"
+    tell application "Notes"
+        set icloud to account "iCloud"
+        if not (exists folder folderName of icloud) then
+            make new folder at icloud with properties {name:folderName}
+        end if
+        set targetFolder to folder folderName of icloud
+        set oldNotes to every note of targetFolder whose body contains marker
+        make new note at targetFolder with properties {body:noteBody}
+        repeat with oldNote in oldNotes
+            delete oldNote
+        end repeat
+    end tell
+end run
+"""
+
 
 class AppleNotesDigestStore:
     def __init__(self, folder_name: str) -> None:
         self._folder_name = folder_name
 
     def create(self, digest: Digest) -> None:
+        self._run_script(_CREATE_NOTE, self._folder_name, digest.html)
+
+    def replace(self, digest: Digest) -> None:
+        self._run_script(_REPLACE_NOTE, self._folder_name, digest.html, digest.video_id)
+
+    def _run_script(self, script: str, *arguments: str) -> None:
         try:
             completed = subprocess.run(
-                ["osascript", "-", self._folder_name, digest.html],
-                input=_CREATE_NOTE,
+                ["osascript", "-", *arguments],
+                input=script,
                 capture_output=True,
                 text=True,
                 timeout=TIMEOUT_SECONDS,

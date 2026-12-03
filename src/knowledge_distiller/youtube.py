@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Mapping
+from pathlib import Path
 
 import yt_dlp
 from yt_dlp.networking.exceptions import RequestError
@@ -51,6 +52,25 @@ class YtDlpVideoSource:
         if not isinstance(data, Mapping):
             raise VideoSourceError(_UNEXPECTED_CAPTIONS)
         return _parse_json3(data)
+
+    def download_audio(self, video_id: str, directory: Path) -> Path:
+        options = {
+            "quiet": True,
+            "no_warnings": True,
+            "noprogress": True,
+            "format": "bestaudio/best",
+            "outtmpl": str(directory / f"{video_id}.%(ext)s"),
+        }
+        url = f"https://www.youtube.com/watch?v={video_id}"
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info = ydl.extract_info(url, download=True)
+                audio = Path(ydl.prepare_filename(info))
+        except DownloadError as error:
+            raise VideoSourceError(f"Could not download audio: {error}") from error
+        if not audio.exists():
+            raise VideoSourceError(f"Could not download audio for Video {video_id}")
+        return audio
 
     def _info(self, video_id: str) -> YtDlpInfo:
         if video_id not in self._infos:

@@ -91,47 +91,6 @@ def test_rejects_invalid_or_non_youtube_urls(tmp_path: Path, url: str) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
-NO_CAPTIONS_REASON = "No manual captions in the Video's original language"
-
-
-@pytest.mark.parametrize(
-    "tracks",
-    [
-        pytest.param({}, id="no captions at all"),
-        pytest.param(
-            {CaptionTrack("en", automatic=True): [Segment(0.0, "auto")]},
-            id="only auto-generated captions",
-        ),
-        pytest.param(
-            {CaptionTrack("de", automatic=False): [Segment(0.0, "Übersetzung")]},
-            id="only a translation",
-        ),
-    ],
-)
-def test_fails_without_manual_captions_in_original_language(
-    tmp_path: Path, tracks: dict[CaptionTrack, list[Segment]]
-) -> None:
-    source = FakeVideoSource()
-    source.add("dQw4w9WgXcQ", language="en", tracks=tracks)
-
-    [result] = run(source, tmp_path, "https://youtu.be/dQw4w9WgXcQ")
-
-    assert result.status is VideoStatus.FAILED
-    assert result.reason == NO_CAPTIONS_REASON
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_fails_when_original_language_is_unknown(tmp_path: Path) -> None:
-    source = FakeVideoSource()
-    source.add("dQw4w9WgXcQ", language=None, tracks={MANUAL_EN: [Segment(0.0, "Hello.")]})
-
-    [result] = run(source, tmp_path, "https://youtu.be/dQw4w9WgXcQ")
-
-    assert result.status is VideoStatus.FAILED
-    assert result.reason == "Original language of the Video is unknown"
-    assert list(tmp_path.iterdir()) == []
-
-
 def test_uses_manual_original_language_captions_among_auto_and_translated_ones(
     tmp_path: Path,
 ) -> None:

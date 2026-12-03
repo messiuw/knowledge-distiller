@@ -7,8 +7,11 @@ from knowledge_distiller.pipeline import (
     CaptionTrack,
     Digest,
     DigestStoreError,
+    Options,
     Segment,
     SummarizerError,
+    TranscriberError,
+    TranscriberResult,
     VideoMetadata,
     VideoResult,
     VideoSourceError,
@@ -23,6 +26,9 @@ MANUAL_EN = CaptionTrack(language="en", automatic=False)
 class FakeVideoSource:
     videos: dict[str, VideoMetadata] = field(default_factory=dict)
     captions: dict[tuple[str, CaptionTrack], list[Segment]] = field(default_factory=dict)
+    audio_error: str | None = None
+    fetched_captions: list[CaptionTrack] = field(default_factory=list)
+    downloaded_audio: list[Path] = field(default_factory=list)
 
     def add(
         self,
@@ -52,7 +58,16 @@ class FakeVideoSource:
         return self.videos[video_id]
 
     def fetch_captions(self, video_id: str, track: CaptionTrack) -> list[Segment]:
+        self.fetched_captions.append(track)
         return self.captions[(video_id, track)]
+
+    def download_audio(self, video_id: str, directory: Path) -> Path:
+        if self.audio_error is not None:
+            raise VideoSourceError(self.audio_error)
+        audio = directory / f"{video_id}.m4a"
+        audio.write_bytes(b"fake audio")
+        self.downloaded_audio.append(audio)
+        return audio
 
 
 def summary_output(
@@ -84,6 +99,20 @@ class FakeSummarizer:
 
 
 @dataclass
+class FakeTranscriber:
+    language: str = "de"
+    segments: list[Segment] = field(default_factory=lambda: [Segment(0.0, "Hallo zusammen.")])
+    error: str | None = None
+    audio_existed: list[bool] = field(default_factory=list)
+
+    def transcribe(self, audio: Path) -> TranscriberResult:
+        self.audio_existed.append(audio.exists())
+        if self.error is not None:
+            raise TranscriberError(self.error)
+        return TranscriberResult(language=self.language, segments=self.segments)
+
+
+@dataclass
 class FakeDigestStore:
     error: str | None = None
     digests: list[Digest] = field(default_factory=list)
@@ -98,12 +127,16 @@ def run(
     source: FakeVideoSource,
     transcript_dir: Path,
     *urls: str,
+    transcriber: FakeTranscriber | None = None,
     summarizer: FakeSummarizer | None = None,
     digest_store: FakeDigestStore | None = None,
+    transcribe: bool = False,
 ) -> list[VideoResult]:
     return distill(
         list(urls),
+        Options(transcribe=transcribe),
         video_source=source,
+        transcriber=transcriber or FakeTranscriber(),
         summarizer=summarizer or FakeSummarizer(),
         digest_store=digest_store or FakeDigestStore(),
         transcript_dir=transcript_dir,

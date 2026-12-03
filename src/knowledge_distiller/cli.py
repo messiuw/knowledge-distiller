@@ -6,8 +6,9 @@ from datetime import date
 from pathlib import Path
 
 from knowledge_distiller.notes import AppleNotesDigestStore
-from knowledge_distiller.pipeline import VideoResult, VideoStatus, distill
+from knowledge_distiller.pipeline import Options, VideoResult, VideoStatus, distill
 from knowledge_distiller.summarizer import ClaudeSummarizer
+from knowledge_distiller.whisper import WhisperCppTranscriber
 from knowledge_distiller.youtube import YtDlpVideoSource
 
 NOTES_FOLDER = "Knowledge Distiller"
@@ -27,11 +28,18 @@ def main(argv: list[str] | None = None) -> int:
         prog="distill", description="Turn YouTube Videos into Digests."
     )
     parser.add_argument("urls", nargs="+", metavar="URL", help="YouTube Video URL")
+    parser.add_argument(
+        "--transcribe",
+        action="store_true",
+        help="always transcribe the audio with Whisper, even when captions exist",
+    )
     args = parser.parse_args(argv)
 
     results = distill(
         args.urls,
+        Options(transcribe=args.transcribe),
         video_source=YtDlpVideoSource(),
+        transcriber=WhisperCppTranscriber(),
         summarizer=ClaudeSummarizer(),
         digest_store=AppleNotesDigestStore(NOTES_FOLDER),
         transcript_dir=DEFAULT_TRANSCRIPT_DIR,

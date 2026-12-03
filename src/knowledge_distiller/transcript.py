@@ -21,6 +21,7 @@ class Segment:
 
 class TranscriptSource(Enum):
     CAPTIONS = "captions"
+    WHISPER = "Whisper"
 
 
 @dataclass(frozen=True)

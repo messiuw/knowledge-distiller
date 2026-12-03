@@ -1,5 +1,6 @@
 """The Distill pipeline: turns Video URLs into Digests and Transcript files."""
 
+import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -28,9 +29,13 @@ __all__ = [
     "Digest",
     "DigestStore",
     "DigestStoreError",
+    "Options",
     "Segment",
     "Summarizer",
     "SummarizerError",
+    "Transcriber",
+    "TranscriberError",
+    "TranscriberResult",
     "VideoMetadata",
     "VideoResult",
     "VideoSource",
@@ -41,7 +46,12 @@ __all__ = [
 
 
 class VideoSourceError(Exception):
-    """Raised by a VideoSource when a Video cannot be resolved or its captions not fetched."""
+    """Raised by a VideoSource when a Video cannot be resolved or its captions or audio not
+    fetched."""
+
+
+class TranscriberError(Exception):
+    """Raised by a Transcriber when it cannot transcribe an audio file."""
 
 
 class SummarizerError(Exception):
@@ -73,6 +83,22 @@ class VideoSource(Protocol):
 
     def fetch_captions(self, video_id: str, track: CaptionTrack) -> list[Segment]: ...
 
+    def download_audio(self, video_id: str, directory: Path) -> Path:
+        """Download the Video's audio into directory and return the file's path."""
+        ...
+
+
+@dataclass(frozen=True)
+class TranscriberResult:
+    language: str
+    segments: list[Segment]
+
+
+class Transcriber(Protocol):
+    def transcribe(self, audio: Path) -> TranscriberResult:
+        """Transcribe the audio file, detecting the spoken language."""
+        ...
+
 
 class Summarizer(Protocol):
     def summarize(self, metadata: VideoMetadata, transcript: str) -> str:
@@ -91,6 +117,12 @@ class DigestStore(Protocol):
     def create(self, digest: Digest) -> None: ...
 
 
+@dataclass(frozen=True)
+class Options:
+    transcribe: bool = False
+    """Always transcribe the audio, even when suitable captions exist."""
+
+
 class VideoStatus(Enum):
     CREATED = "created"
     FAILED = "failed"
@@ -107,20 +139,35 @@ class VideoResult:
 
 def distill(
     urls: list[str],
+    options: Options,
     *,
     video_source: VideoSource,
+    transcriber: Transcriber,
     summarizer: Summarizer,
     digest_store: DigestStore,
     transcript_dir: Path,
     today: date,
 ) -> list[VideoResult]:
-    run = _Run(video_source, summarizer, digest_store, transcript_dir, today)
+    run = _Run(options, video_source, transcriber, summarizer, digest_store, transcript_dir, today)
     return [run.distill_one(url) for url in urls]
+
+
+class _VideoFailed(Exception):
+    """Ends processing of one Video; its message is the reason reported for that Video."""
+
+
+@dataclass(frozen=True)
+class _Transcript:
+    language: str
+    source: TranscriptSource
+    segments: list[Segment]
 
 
 @dataclass(frozen=True)
 class _Run:
+    options: Options
     video_source: VideoSource
+    transcriber: Transcriber
     summarizer: Summarizer
     digest_store: DigestStore
     transcript_dir: Path
@@ -131,36 +178,39 @@ class _Run:
         if video_id is None:
             return VideoResult(url, VideoStatus.FAILED, reason="Not a YouTube Video URL")
         try:
-            metadata = self.video_source.fetch_metadata(video_id)
-            if metadata.language is None:
-                return _failed(url, video_id, "Original language of the Video is unknown")
-            track = _original_language_captions(metadata.caption_tracks, metadata.language)
-            if track is None:
-                return _failed(url, video_id, "No manual captions in the Video's original language")
-            segments = self.video_source.fetch_captions(video_id, track)
-        except VideoSourceError as error:
-            return _failed(url, video_id, str(error))
+            path = self._distill_video(video_id)
+        except _VideoFailed as failure:
+            return _failed(url, video_id, str(failure))
+        return VideoResult(url, VideoStatus.CREATED, video_id=video_id, transcript_file=path)
 
+    def _distill_video(self, video_id: str) -> Path:
+        try:
+            metadata = self.video_source.fetch_metadata(video_id)
+        except VideoSourceError as error:
+            raise _VideoFailed(str(error)) from error
+        obtained = self._obtain_transcript(metadata)
+        if not any(segment.text.strip() for segment in obtained.segments):
+            raise _VideoFailed("Transcript has no text")
         transcript = render_transcript(
             TranscriptHeader(
                 video_id=video_id,
                 title=metadata.title,
                 channel=metadata.channel,
-                language=track.language,
-                source=TranscriptSource.CAPTIONS,
+                language=obtained.language,
+                source=obtained.source,
             ),
-            segments,
+            obtained.segments,
         )
         file_name = transcript_file_name(self.today, metadata.title, video_id)
 
         try:
             output = self.summarizer.summarize(metadata, transcript)
         except SummarizerError as error:
-            return _failed(url, video_id, f"Summarization failed: {error}")
+            raise _VideoFailed(f"Summarization failed: {error}") from error
         try:
             result = parse_summarizer_output(output, metadata.duration_seconds)
         except InvalidSummaryError as error:
-            return _failed(url, video_id, f"Invalid Summarizer output: {error}")
+            raise _VideoFailed(f"Invalid Summarizer output: {error}") from error
         html = render_digest_html(
             DigestHeader(
                 video_id=video_id,
@@ -179,11 +229,38 @@ class _Run:
                 try:
                     self.digest_store.create(digest)
                 except DigestStoreError as error:
-                    return _failed(url, video_id, f"Could not write Digest: {error}")
+                    raise _VideoFailed(f"Could not write Digest: {error}") from error
                 commit_transcript_file()
         except OSError as error:
-            return _failed(url, video_id, f"Could not write Transcript file: {error}")
-        return VideoResult(url, VideoStatus.CREATED, video_id=video_id, transcript_file=path)
+            raise _VideoFailed(f"Could not write Transcript file: {error}") from error
+        return path
+
+    def _obtain_transcript(self, metadata: VideoMetadata) -> _Transcript:
+        """Manual captions in the original language take precedence; otherwise, or when the
+        transcribe option is set, the audio is transcribed."""
+        track = None
+        if not self.options.transcribe and metadata.language is not None:
+            track = _original_language_captions(metadata.caption_tracks, metadata.language)
+        if track is not None:
+            try:
+                segments = self.video_source.fetch_captions(metadata.video_id, track)
+            except VideoSourceError as error:
+                raise _VideoFailed(str(error)) from error
+            return _Transcript(track.language, TranscriptSource.CAPTIONS, segments)
+
+        transcribed = self._transcribe_audio(metadata.video_id)
+        return _Transcript(transcribed.language, TranscriptSource.WHISPER, transcribed.segments)
+
+    def _transcribe_audio(self, video_id: str) -> TranscriberResult:
+        with tempfile.TemporaryDirectory(prefix="knowledge-distiller-") as directory:
+            try:
+                audio = self.video_source.download_audio(video_id, Path(directory))
+            except VideoSourceError as error:
+                raise _VideoFailed(str(error)) from error
+            try:
+                return self.transcriber.transcribe(audio)
+            except TranscriberError as error:
+                raise _VideoFailed(f"Transcription failed: {error}") from error
 
 
 def _failed(url: str, video_id: str, reason: str) -> VideoResult:

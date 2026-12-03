@@ -9,7 +9,7 @@ import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 
-from knowledge_distiller.pipeline import Segment, TranscriberError, Transcription
+from knowledge_distiller.pipeline import Segment, TranscriberError, TranscriberResult
 
 DEFAULT_MODEL = "large-v3-turbo"
 CACHE_DIR = Path.home() / "Library" / "Caches" / "knowledge-distiller"
@@ -21,7 +21,7 @@ class WhisperCppTranscriber:
         self._model = model
         self._model_path = cache_dir / "models" / f"ggml-{model}.bin"
 
-    def transcribe(self, audio: Path) -> Transcription:
+    def transcribe(self, audio: Path) -> TranscriberResult:
         model_path = self._ensure_model()
         with tempfile.TemporaryDirectory(prefix="knowledge-distiller-whisper-") as work:
             wav = Path(work) / "audio.wav"
@@ -38,13 +38,14 @@ class WhisperCppTranscriber:
                 "whisper-cli",
             )
             try:
-                data = json.loads(output_base.with_suffix(".json").read_text(encoding="utf-8"))
+                # whisper.cpp may split a multi-byte character across tokens.
+                raw = output_base.with_suffix(".json").read_text(encoding="utf-8", errors="replace")
+                data = json.loads(raw)
             except (OSError, json.JSONDecodeError) as error:
                 raise TranscriberError(f"could not read whisper-cli output: {error}") from error
         return _parse_output(data)
 
     def _ensure_model(self) -> Path:
-        """Download the model on first use into the user cache directory."""
         if self._model_path.exists():
             return self._model_path
         self._model_path.parent.mkdir(parents=True, exist_ok=True)
@@ -73,7 +74,7 @@ def _run(command: list[str], name: str) -> None:
         raise TranscriberError(f"{name} exited with status {completed.returncode}: {detail}")
 
 
-def _parse_output(data: object) -> Transcription:
+def _parse_output(data: object) -> TranscriberResult:
     if not isinstance(data, Mapping):
         raise TranscriberError("whisper-cli output has an unexpected format")
     result, entries = data.get("result"), data.get("transcription")
@@ -88,4 +89,4 @@ def _parse_output(data: object) -> Transcription:
         if not isinstance(start_ms, int) or not isinstance(text, str):
             raise TranscriberError("whisper-cli output has an unexpected format")
         segments.append(Segment(start=start_ms / 1000, text=text))
-    return Transcription(language=language, segments=segments)
+    return TranscriberResult(language=language, segments=segments)

@@ -35,7 +35,7 @@ __all__ = [
     "SummarizerError",
     "Transcriber",
     "TranscriberError",
-    "Transcription",
+    "TranscriberResult",
     "VideoMetadata",
     "VideoResult",
     "VideoSource",
@@ -89,13 +89,13 @@ class VideoSource(Protocol):
 
 
 @dataclass(frozen=True)
-class Transcription:
+class TranscriberResult:
     language: str
     segments: list[Segment]
 
 
 class Transcriber(Protocol):
-    def transcribe(self, audio: Path) -> Transcription:
+    def transcribe(self, audio: Path) -> TranscriberResult:
         """Transcribe the audio file, detecting the spoken language."""
         ...
 
@@ -153,9 +153,7 @@ def distill(
 
 
 class _VideoFailed(Exception):
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
+    """Ends processing of one Video; its message is the reason reported for that Video."""
 
 
 @dataclass(frozen=True)
@@ -182,7 +180,7 @@ class _Run:
         try:
             path = self._distill_video(video_id)
         except _VideoFailed as failure:
-            return _failed(url, video_id, failure.reason)
+            return _failed(url, video_id, str(failure))
         return VideoResult(url, VideoStatus.CREATED, video_id=video_id, transcript_file=path)
 
     def _distill_video(self, video_id: str) -> Path:
@@ -191,6 +189,8 @@ class _Run:
         except VideoSourceError as error:
             raise _VideoFailed(str(error)) from error
         obtained = self._obtain_transcript(metadata)
+        if not any(segment.text.strip() for segment in obtained.segments):
+            raise _VideoFailed("Transcript has no text")
         transcript = render_transcript(
             TranscriptHeader(
                 video_id=video_id,
@@ -248,10 +248,10 @@ class _Run:
                 raise _VideoFailed(str(error)) from error
             return _Transcript(track.language, TranscriptSource.CAPTIONS, segments)
 
-        transcription = self._transcribe_audio(metadata.video_id)
-        return _Transcript(transcription.language, TranscriptSource.WHISPER, transcription.segments)
+        transcribed = self._transcribe_audio(metadata.video_id)
+        return _Transcript(transcribed.language, TranscriptSource.WHISPER, transcribed.segments)
 
-    def _transcribe_audio(self, video_id: str) -> Transcription:
+    def _transcribe_audio(self, video_id: str) -> TranscriberResult:
         with tempfile.TemporaryDirectory(prefix="knowledge-distiller-") as directory:
             try:
                 audio = self.video_source.download_audio(video_id, Path(directory))

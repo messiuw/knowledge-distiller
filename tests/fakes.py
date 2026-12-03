@@ -11,7 +11,7 @@ from knowledge_distiller.pipeline import (
     Segment,
     SummarizerError,
     TranscriberError,
-    Transcription,
+    TranscriberResult,
     VideoMetadata,
     VideoResult,
     VideoSourceError,
@@ -105,11 +105,11 @@ class FakeTranscriber:
     error: str | None = None
     audio_existed: list[bool] = field(default_factory=list)
 
-    def transcribe(self, audio: Path) -> Transcription:
+    def transcribe(self, audio: Path) -> TranscriberResult:
         self.audio_existed.append(audio.exists())
         if self.error is not None:
             raise TranscriberError(self.error)
-        return Transcription(language=self.language, segments=self.segments)
+        return TranscriberResult(language=self.language, segments=self.segments)
 
 
 @dataclass

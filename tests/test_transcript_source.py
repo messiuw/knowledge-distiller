@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from fakes import MANUAL_EN, FakeTranscriber, FakeVideoSource, run
+from fakes import MANUAL_EN, FakeSummarizer, FakeTranscriber, FakeVideoSource, run
 
 from knowledge_distiller.pipeline import CaptionTrack, Segment, VideoStatus
 
@@ -110,4 +110,29 @@ def test_audio_download_failure_is_reported(tmp_path: Path) -> None:
     assert result.status is VideoStatus.FAILED
     assert result.reason == "Could not download audio: HTTP 403"
     assert transcriber.audio_existed == []
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "segments",
+    [pytest.param([], id="no segments"), pytest.param([Segment(0.0, "  ")], id="blank text")],
+)
+def test_transcription_without_text_fails_before_summarizing(
+    tmp_path: Path, segments: list[Segment]
+) -> None:
+    source = FakeVideoSource()
+    source.add("dQw4w9WgXcQ")
+    summarizer = FakeSummarizer()
+
+    [result] = run(
+        source,
+        tmp_path,
+        URL,
+        transcriber=FakeTranscriber(segments=segments),
+        summarizer=summarizer,
+    )
+
+    assert result.status is VideoStatus.FAILED
+    assert result.reason == "Transcript has no text"
+    assert summarizer.transcripts == []
     assert list(tmp_path.iterdir()) == []

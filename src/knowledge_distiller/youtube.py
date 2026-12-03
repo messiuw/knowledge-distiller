@@ -65,6 +65,8 @@ class YtDlpVideoSource:
         try:
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(url, download=True)
+                if not isinstance(info, Mapping):
+                    raise VideoSourceError(f"Could not download audio for Video {video_id}")
                 audio = Path(ydl.prepare_filename(info))
         except DownloadError as error:
             raise VideoSourceError(f"Could not download audio: {error}") from error

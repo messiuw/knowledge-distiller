@@ -116,11 +116,21 @@ class FakeTranscriber:
 class FakeDigestStore:
     error: str | None = None
     digests: list[Digest] = field(default_factory=list)
+    created: list[str] = field(default_factory=list)
+    replaced: list[str] = field(default_factory=list)
 
     def create(self, digest: Digest) -> None:
         if self.error is not None:
             raise DigestStoreError(self.error)
         self.digests.append(digest)
+        self.created.append(digest.video_id)
+
+    def replace(self, digest: Digest) -> None:
+        if self.error is not None:
+            raise DigestStoreError(self.error)
+        self.digests = [d for d in self.digests if d.video_id != digest.video_id]
+        self.digests.append(digest)
+        self.replaced.append(digest.video_id)
 
 
 def run(
@@ -131,10 +141,11 @@ def run(
     summarizer: FakeSummarizer | None = None,
     digest_store: FakeDigestStore | None = None,
     transcribe: bool = False,
+    force: bool = False,
 ) -> list[VideoResult]:
     return distill(
         list(urls),
-        Options(transcribe=transcribe),
+        Options(transcribe=transcribe, force=force),
         video_source=source,
         transcriber=transcriber or FakeTranscriber(),
         summarizer=summarizer or FakeSummarizer(),

@@ -18,6 +18,8 @@ Without manual captions in the Video's original language (or with `--transcribe`
 
 The Digest (German Summary and Key Points, produced via `claude -p`) is written to the "Knowledge Distiller" folder of the iCloud account in Apple Notes; the Transcript goes to `Knowledge Distiller/Transcripts` in iCloud Drive.
 
+A Video that was already distilled (a Transcript file with its video ID exists) is skipped. With `--force` it is distilled again and its Digest and Transcript file are replaced.
+
 ## Development
 
 ```bash

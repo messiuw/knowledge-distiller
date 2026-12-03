@@ -27,6 +27,7 @@ class FakeVideoSource:
     videos: dict[str, VideoMetadata] = field(default_factory=dict)
     captions: dict[tuple[str, CaptionTrack], list[Segment]] = field(default_factory=dict)
     audio_error: str | None = None
+    crashing: set[str] = field(default_factory=set)
     fetched_captions: list[CaptionTrack] = field(default_factory=list)
     downloaded_audio: list[Path] = field(default_factory=list)
 
@@ -53,6 +54,8 @@ class FakeVideoSource:
             self.captions[(video_id, track)] = segments
 
     def fetch_metadata(self, video_id: str) -> VideoMetadata:
+        if video_id in self.crashing:
+            raise RuntimeError(f"adapter bug for {video_id}")
         if video_id not in self.videos:
             raise VideoSourceError(f"Video {video_id} is unavailable")
         return self.videos[video_id]
@@ -133,6 +136,11 @@ class FakeDigestStore:
         self.replaced.append(digest.video_id)
 
 
+def cache_dir_for(transcript_dir: Path) -> Path:
+    """A cache directory next to transcript_dir, so it never shows up in the Transcript folder."""
+    return transcript_dir.parent / f"{transcript_dir.name}-cache"
+
+
 def run(
     source: FakeVideoSource,
     transcript_dir: Path,
@@ -142,6 +150,7 @@ def run(
     digest_store: FakeDigestStore | None = None,
     transcribe: bool = False,
     force: bool = False,
+    cache_dir: Path | None = None,
 ) -> list[VideoResult]:
     return distill(
         list(urls),
@@ -151,5 +160,6 @@ def run(
         summarizer=summarizer or FakeSummarizer(),
         digest_store=digest_store or FakeDigestStore(),
         transcript_dir=transcript_dir,
+        cache_dir=cache_dir or cache_dir_for(transcript_dir),
         today=TODAY,
     )

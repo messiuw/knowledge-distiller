@@ -155,9 +155,22 @@ def distill(
     summarizer: Summarizer,
     digest_store: DigestStore,
     transcript_dir: Path,
+    cache_dir: Path,
     today: date,
 ) -> list[VideoResult]:
-    run = _Run(options, video_source, transcriber, summarizer, digest_store, transcript_dir, today)
+    """Distill every URL and return one result per URL, in input order. A failing Video never
+    stops the others. cache_dir holds finished Transcripts until their Video is fully distilled,
+    so a retry does not fetch or transcribe them again."""
+    run = _Run(
+        options,
+        video_source,
+        transcriber,
+        summarizer,
+        digest_store,
+        transcript_dir,
+        cache_dir,
+        today,
+    )
     return [run.distill_one(url) for url in urls]
 
 
@@ -180,6 +193,7 @@ class _Run:
     summarizer: Summarizer
     digest_store: DigestStore
     transcript_dir: Path
+    cache_dir: Path
     today: date
 
     def distill_one(self, url: str) -> VideoResult:
@@ -198,6 +212,8 @@ class _Run:
             path = self._distill_video(video_id, existing)
         except _VideoFailed as failure:
             return _failed(url, video_id, str(failure))
+        except Exception as error:  # noqa: BLE001 - reported as the Video's failure, not swallowed
+            return _failed(url, video_id, f"Unexpected error: {type(error).__name__}: {error}")
         return VideoResult(url, VideoStatus.CREATED, video_id=video_id, transcript_file=path)
 
     def _distill_video(self, video_id: str, existing_files: list[Path]) -> Path:
@@ -205,19 +221,9 @@ class _Run:
             metadata = self.video_source.fetch_metadata(video_id)
         except VideoSourceError as error:
             raise _VideoFailed(str(error)) from error
-        obtained = self._obtain_transcript(metadata)
-        if not any(segment.text.strip() for segment in obtained.segments):
-            raise _VideoFailed("Transcript has no text")
-        transcript = render_transcript(
-            TranscriptHeader(
-                video_id=video_id,
-                title=metadata.title,
-                channel=metadata.channel,
-                language=obtained.language,
-                source=obtained.source,
-            ),
-            obtained.segments,
-        )
+        transcript = self._cached_transcript(video_id)
+        if transcript is None:
+            transcript = self._obtain_and_cache_transcript(metadata)
         file_name = transcript_file_name(self.today, metadata.title, video_id)
 
         try:
@@ -253,8 +259,60 @@ class _Run:
                 commit_transcript_file()
         except OSError as error:
             raise _VideoFailed(f"Could not write Transcript file: {error}") from error
+        self._remove_cache_entries(video_id)
         self._remove_old_files([old for old in existing_files if old != path])
         return path
+
+    def _cached_transcript(self, video_id: str) -> str | None:
+        """The rendered Transcript cached by an earlier, unfinished run. A cached captions
+        Transcript does not satisfy the transcribe option."""
+        sources = [TranscriptSource.WHISPER]
+        if not self.options.transcribe:
+            sources.insert(0, TranscriptSource.CAPTIONS)
+        for source in sources:
+            path = _cache_path(self.cache_dir, video_id, source)
+            try:
+                return path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise _VideoFailed(
+                    f"Could not read cached Transcript {path.name}: {error}"
+                ) from error
+        return None
+
+    def _obtain_and_cache_transcript(self, metadata: VideoMetadata) -> str:
+        obtained = self._obtain_transcript(metadata)
+        if not any(segment.text.strip() for segment in obtained.segments):
+            raise _VideoFailed("Transcript has no text")
+        transcript = render_transcript(
+            TranscriptHeader(
+                video_id=metadata.video_id,
+                title=metadata.title,
+                channel=metadata.channel,
+                language=obtained.language,
+                source=obtained.source,
+            ),
+            obtained.segments,
+        )
+        path = _cache_path(self.cache_dir, metadata.video_id, obtained.source)
+        try:
+            with _staged_file(path, transcript) as commit:
+                commit()
+        except OSError as error:
+            raise _VideoFailed(f"Could not write Transcript cache: {error}") from error
+        return transcript
+
+    def _remove_cache_entries(self, video_id: str) -> None:
+        failures: list[str] = []
+        for source in TranscriptSource:
+            path = _cache_path(self.cache_dir, video_id, source)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                failures.append(f"Could not remove cached Transcript {path.name}: {error}")
+        if failures:
+            raise _VideoFailed("; ".join(failures))
 
     def _remove_old_files(self, old_files: list[Path]) -> None:
         """Remove every old Transcript file. Failing to do so is reported on its own, since the
@@ -302,6 +360,10 @@ def _existing_transcript_files(transcript_dir: Path, video_id: str) -> list[Path
         return []
     suffix = f"[{video_id}].md"
     return sorted(path for path in transcript_dir.iterdir() if path.name.endswith(suffix))
+
+
+def _cache_path(cache_dir: Path, video_id: str, source: TranscriptSource) -> Path:
+    return cache_dir / f"{video_id}.{source.name.lower()}.md"
 
 
 def _failed(url: str, video_id: str, reason: str) -> VideoResult:

@@ -200,15 +200,23 @@ def test_creates_missing_transcript_folder(tmp_path: Path) -> None:
 def test_unwritable_transcript_folder_fails_before_any_digest_is_written(tmp_path: Path) -> None:
     source = FakeVideoSource()
     source.add("dQw4w9WgXcQ", tracks={MANUAL_EN: [Segment(0.0, "Hello.")]})
-    blocking_file = tmp_path / "Transcripts"
+    folder = tmp_path / "icloud"
+    folder.mkdir()
+    blocking_file = folder / "Transcripts"
     blocking_file.write_text("not a folder")
     store = FakeDigestStore()
 
-    [result] = run(source, blocking_file, "https://youtu.be/dQw4w9WgXcQ", digest_store=store)
+    [result] = run(
+        source,
+        blocking_file,
+        "https://youtu.be/dQw4w9WgXcQ",
+        digest_store=store,
+        cache_dir=tmp_path / "cache",
+    )
 
     assert store.digests == []
 
     assert result.status is VideoStatus.FAILED
     assert result.reason is not None
     assert result.reason.startswith("Could not write Transcript file:")
-    assert [p.name for p in tmp_path.iterdir()] == ["Transcripts"]
+    assert [p.name for p in folder.iterdir()] == ["Transcripts"]

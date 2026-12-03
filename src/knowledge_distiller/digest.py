@@ -85,6 +85,8 @@ def _parse_key_point(point: object, duration_seconds: int) -> KeyPoint:
 
 
 def render_digest_html(header: DigestHeader, result: SummarizerResult) -> str:
+    """Render the Digest as the body of an Apple Notes note: Notes' AppleScript `body` property
+    takes HTML, and Notes uses the first line (the <h1>) as the note's title."""
     url = f"https://www.youtube.com/watch?v={header.video_id}"
     key_points = "".join(
         f'<li><a href="{escape(url)}&amp;t={point.start_seconds}s">'

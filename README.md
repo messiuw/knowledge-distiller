@@ -20,6 +20,8 @@ The Digest (German Summary and Key Points, produced via `claude -p`) is written 
 
 A Video that was already distilled (a Transcript file with its video ID exists) is skipped. With `--force` it is distilled again and its Digest and Transcript file are replaced.
 
+Several URLs can be passed in one call (`distill <url> <url> ...`); each Video gets a `created`, `skipped` or `failed` line, a failing Video does not stop the others, and the exit code is 1 if any Video failed. A finished Transcript is cached in `~/Library/Caches/knowledge-distiller/transcripts/` until its Digest and Transcript file are written, so a retry after a failure does not fetch or transcribe it again. A leftover cached Transcript is reused even with `--force`; delete it from that folder to start fresh.
+
 ## Development
 
 ```bash

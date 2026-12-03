@@ -9,10 +9,10 @@ import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 
+from knowledge_distiller.cache import CACHE_DIR
 from knowledge_distiller.pipeline import Segment, TranscriberError, TranscriberResult
 
 DEFAULT_MODEL = "large-v3-turbo"
-CACHE_DIR = Path.home() / "Library" / "Caches" / "knowledge-distiller"
 _MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{model}.bin"
 
 

@@ -1,7 +1,15 @@
 from pathlib import Path
 
 import pytest
-from fakes import MANUAL_EN, FakeDigestStore, FakeSummarizer, FakeTranscriber, FakeVideoSource, run
+from fakes import (
+    MANUAL_EN,
+    FakeDigestStore,
+    FakeSummarizer,
+    FakeTranscriber,
+    FakeVideoSource,
+    cache_dir_for,
+    run,
+)
 
 from knowledge_distiller.pipeline import Digest, Segment, VideoStatus
 
@@ -112,7 +120,7 @@ def test_force_removes_all_old_transcript_files_of_the_video(tmp_path: Path) -> 
     assert sorted(p.name for p in tmp_path.iterdir()) == [other.name, NEW_FILE_NAME]
 
 
-def test_force_reports_old_files_that_cannot_be_removed_and_removes_the_others(
+def test_force_warns_about_old_files_that_cannot_be_removed_and_removes_the_others(
     tmp_path: Path,
 ) -> None:
     # A non-empty directory cannot be unlinked, on macOS and Linux alike.
@@ -126,9 +134,13 @@ def test_force_reports_old_files_that_cannot_be_removed_and_removes_the_others(
         _source(), tmp_path, "https://youtu.be/dQw4w9WgXcQ", digest_store=store, force=True
     )
 
-    assert result.status is VideoStatus.FAILED
-    assert result.reason is not None
-    assert result.reason.startswith("Could not remove old Transcript file 2026-01-01 Stuck")
+    assert result.status is VideoStatus.CREATED
+    assert result.reason is None
+    assert result.warning is not None
+    assert result.warning.startswith(
+        "Digest and Transcript file written, but cleanup failed: "
+        "Could not remove old Transcript file 2026-01-01 Stuck"
+    )
     assert store.replaced == ["dQw4w9WgXcQ"]
     assert (tmp_path / NEW_FILE_NAME).exists()
     assert not removable.exists()
@@ -171,3 +183,30 @@ def test_force_keeps_old_transcript_file_when_digest_store_fails(tmp_path: Path)
     assert result.status is VideoStatus.FAILED
     assert [p.name for p in tmp_path.iterdir()] == [OLD_FILE_NAME]
     assert old.read_text() == "old transcript"
+
+
+def test_force_reuses_cache_replaces_digest_and_removes_old_file_and_cache_entry(
+    tmp_path: Path,
+) -> None:
+    source = _source()
+    run(source, tmp_path, "https://youtu.be/dQw4w9WgXcQ", summarizer=FakeSummarizer(error="x"))
+    old = _existing_transcript(tmp_path)
+    transcriber = FakeTranscriber()
+    store = FakeDigestStore()
+
+    [result] = run(
+        source,
+        tmp_path,
+        "https://youtu.be/dQw4w9WgXcQ",
+        transcriber=transcriber,
+        digest_store=store,
+        force=True,
+    )
+
+    assert result.status is VideoStatus.CREATED
+    assert len(source.fetched_captions) == 1
+    assert source.downloaded_audio == []
+    assert transcriber.audio_existed == []
+    assert store.replaced == ["dQw4w9WgXcQ"]
+    assert not old.exists()
+    assert not cache_dir_for(tmp_path).exists() or list(cache_dir_for(tmp_path).iterdir()) == []

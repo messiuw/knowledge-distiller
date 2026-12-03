@@ -144,6 +144,9 @@ class VideoResult:
     video_id: str | None = None
     transcript_file: Path | None = None
     reason: str | None = None
+    warning: str | None = None
+    """Set on a created Video when the Digest and Transcript file are written but a cleanup step
+    failed."""
 
 
 def distill(
@@ -155,9 +158,22 @@ def distill(
     summarizer: Summarizer,
     digest_store: DigestStore,
     transcript_dir: Path,
+    cache_dir: Path,
     today: date,
 ) -> list[VideoResult]:
-    run = _Run(options, video_source, transcriber, summarizer, digest_store, transcript_dir, today)
+    """Distill every URL and return one result per URL, in input order. A failing Video never
+    stops the others. cache_dir holds finished Transcripts until their Video is fully distilled,
+    so a retry does not fetch or transcribe them again."""
+    run = _Run(
+        options,
+        video_source,
+        transcriber,
+        summarizer,
+        digest_store,
+        transcript_dir,
+        cache_dir,
+        today,
+    )
     return [run.distill_one(url) for url in urls]
 
 
@@ -180,6 +196,7 @@ class _Run:
     summarizer: Summarizer
     digest_store: DigestStore
     transcript_dir: Path
+    cache_dir: Path
     today: date
 
     def distill_one(self, url: str) -> VideoResult:
@@ -195,29 +212,25 @@ class _Run:
                 reason=f"Already distilled: {existing[0].name}",
             )
         try:
-            path = self._distill_video(video_id, existing)
+            path, warning = self._distill_video(video_id, existing)
         except _VideoFailed as failure:
             return _failed(url, video_id, str(failure))
-        return VideoResult(url, VideoStatus.CREATED, video_id=video_id, transcript_file=path)
+        except Exception as error:
+            # A bug or unexpected adapter error must not stop the batch; it is reported as this
+            # Video's failure.
+            return _failed(url, video_id, f"Unexpected error: {type(error).__name__}: {error}")
+        return VideoResult(
+            url, VideoStatus.CREATED, video_id=video_id, transcript_file=path, warning=warning
+        )
 
-    def _distill_video(self, video_id: str, existing_files: list[Path]) -> Path:
+    def _distill_video(self, video_id: str, existing_files: list[Path]) -> tuple[Path, str | None]:
         try:
             metadata = self.video_source.fetch_metadata(video_id)
         except VideoSourceError as error:
             raise _VideoFailed(str(error)) from error
-        obtained = self._obtain_transcript(metadata)
-        if not any(segment.text.strip() for segment in obtained.segments):
-            raise _VideoFailed("Transcript has no text")
-        transcript = render_transcript(
-            TranscriptHeader(
-                video_id=video_id,
-                title=metadata.title,
-                channel=metadata.channel,
-                language=obtained.language,
-                source=obtained.source,
-            ),
-            obtained.segments,
-        )
+        transcript = self._cached_transcript(video_id)
+        if transcript is None:
+            transcript = self._obtain_and_cache_transcript(metadata)
         file_name = transcript_file_name(self.today, metadata.title, video_id)
 
         try:
@@ -253,20 +266,74 @@ class _Run:
                 commit_transcript_file()
         except OSError as error:
             raise _VideoFailed(f"Could not write Transcript file: {error}") from error
-        self._remove_old_files([old for old in existing_files if old != path])
-        return path
+        failures = self._remove_cache_entries(video_id)
+        failures += self._remove_old_files([old for old in existing_files if old != path])
+        warning = None
+        if failures:
+            warning = "Digest and Transcript file written, but cleanup failed: " + "; ".join(
+                failures
+            )
+        return path, warning
 
-    def _remove_old_files(self, old_files: list[Path]) -> None:
-        """Remove every old Transcript file. Failing to do so is reported on its own, since the
-        new Digest and Transcript file are already written by then."""
+    def _cached_transcript(self, video_id: str) -> str | None:
+        """The rendered Transcript cached by an earlier, unfinished run. A cached captions
+        Transcript does not satisfy the transcribe option."""
+        sources = [TranscriptSource.WHISPER]
+        if not self.options.transcribe:
+            sources.insert(0, TranscriptSource.CAPTIONS)
+        for source in sources:
+            path = _cache_path(self.cache_dir, video_id, source)
+            try:
+                return path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise _VideoFailed(
+                    f"Could not read cached Transcript {path.name}: {error}"
+                ) from error
+        return None
+
+    def _obtain_and_cache_transcript(self, metadata: VideoMetadata) -> str:
+        obtained = self._obtain_transcript(metadata)
+        if not any(segment.text.strip() for segment in obtained.segments):
+            raise _VideoFailed("Transcript has no text")
+        transcript = render_transcript(
+            TranscriptHeader(
+                video_id=metadata.video_id,
+                title=metadata.title,
+                channel=metadata.channel,
+                language=obtained.language,
+                source=obtained.source,
+            ),
+            obtained.segments,
+        )
+        path = _cache_path(self.cache_dir, metadata.video_id, obtained.source)
+        try:
+            _write_atomically(path, transcript)
+        except OSError as error:
+            raise _VideoFailed(f"Could not write Transcript cache: {error}") from error
+        return transcript
+
+    def _remove_cache_entries(self, video_id: str) -> list[str]:
+        failures: list[str] = []
+        for source in TranscriptSource:
+            path = _cache_path(self.cache_dir, video_id, source)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                failures.append(f"Could not remove cached Transcript {path.name}: {error}")
+        return failures
+
+    def _remove_old_files(self, old_files: list[Path]) -> list[str]:
+        """Remove every old Transcript file and return the failures; the new Digest and Transcript
+        file are already written by then."""
         failures: list[str] = []
         for old_file in old_files:
             try:
                 old_file.unlink()
             except OSError as error:
                 failures.append(f"Could not remove old Transcript file {old_file.name}: {error}")
-        if failures:
-            raise _VideoFailed("; ".join(failures))
+        return failures
 
     def _obtain_transcript(self, metadata: VideoMetadata) -> _Transcript:
         """Manual captions in the original language take precedence; otherwise, or when the
@@ -304,6 +371,10 @@ def _existing_transcript_files(transcript_dir: Path, video_id: str) -> list[Path
     return sorted(path for path in transcript_dir.iterdir() if path.name.endswith(suffix))
 
 
+def _cache_path(cache_dir: Path, video_id: str, source: TranscriptSource) -> Path:
+    return cache_dir / f"{video_id}.{source.name.lower()}.md"
+
+
 def _failed(url: str, video_id: str, reason: str) -> VideoResult:
     return VideoResult(url, VideoStatus.FAILED, video_id=video_id, reason=reason)
 
@@ -329,7 +400,7 @@ def _primary_subtag(language: str) -> str:
 @contextmanager
 def _staged_file(path: Path, content: str) -> Iterator[Callable[[], Path]]:
     """Write content under a hidden name next to path. It only becomes path when the yielded
-    commit is called, so the Transcript file appears after the Digest and never half-written."""
+    commit is called, so the file never appears half-written and only once the caller decides."""
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f".{path.name}.partial")
     try:
@@ -337,3 +408,8 @@ def _staged_file(path: Path, content: str) -> Iterator[Callable[[], Path]]:
         yield lambda: partial.replace(path)
     finally:
         partial.unlink(missing_ok=True)
+
+
+def _write_atomically(path: Path, content: str) -> None:
+    with _staged_file(path, content) as commit:
+        commit()

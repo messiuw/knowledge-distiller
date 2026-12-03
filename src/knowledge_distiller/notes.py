@@ -23,7 +23,8 @@ end run
 """
 
 # Creates the new note first, then deletes the folder's other notes that mention the Video's
-# Transcript file name, so a failure never leaves the Video without a Digest.
+# Transcript file name, so a failure never leaves the Video without a Digest. The `whose` filter
+# ignores case but Video IDs are case-sensitive, so candidates are re-checked considering case.
 _REPLACE_NOTE = """\
 on run argv
     set folderName to item 1 of argv
@@ -35,7 +36,15 @@ on run argv
             make new folder at icloud with properties {name:folderName}
         end if
         set targetFolder to folder folderName of icloud
-        set oldNotes to every note of targetFolder whose body contains marker
+        set candidates to every note of targetFolder whose body contains marker
+        set oldNotes to {}
+        repeat with candidate in candidates
+            considering case
+                if (body of candidate) contains marker then
+                    set end of oldNotes to contents of candidate
+                end if
+            end considering
+        end repeat
         make new note at targetFolder with properties {body:noteBody}
         repeat with oldNote in oldNotes
             delete oldNote

@@ -251,12 +251,22 @@ class _Run:
                 except DigestStoreError as error:
                     raise _VideoFailed(f"Could not write Digest: {error}") from error
                 commit_transcript_file()
-            for old_file in existing_files:
-                if old_file != path:
-                    old_file.unlink()
         except OSError as error:
             raise _VideoFailed(f"Could not write Transcript file: {error}") from error
+        self._remove_old_files([old for old in existing_files if old != path])
         return path
+
+    def _remove_old_files(self, old_files: list[Path]) -> None:
+        """Remove every old Transcript file. Failing to do so is reported on its own, since the
+        new Digest and Transcript file are already written by then."""
+        failures: list[str] = []
+        for old_file in old_files:
+            try:
+                old_file.unlink()
+            except OSError as error:
+                failures.append(f"Could not remove old Transcript file {old_file.name}: {error}")
+        if failures:
+            raise _VideoFailed("; ".join(failures))
 
     def _obtain_transcript(self, metadata: VideoMetadata) -> _Transcript:
         """Manual captions in the original language take precedence; otherwise, or when the
@@ -290,7 +300,8 @@ def _existing_transcript_files(transcript_dir: Path, video_id: str) -> list[Path
     """Transcript files of the Video, whatever their date or title."""
     if not transcript_dir.is_dir():
         return []
-    return sorted(transcript_dir.glob(f"*[[]{video_id}[]].md"))
+    suffix = f"[{video_id}].md"
+    return sorted(path for path in transcript_dir.iterdir() if path.name.endswith(suffix))
 
 
 def _failed(url: str, video_id: str, reason: str) -> VideoResult:

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from fakes import MANUAL_EN, FakeDigestStore, FakeSummarizer, FakeTranscriber, FakeVideoSource, run
 
-from knowledge_distiller.pipeline import Segment, VideoStatus
+from knowledge_distiller.pipeline import Digest, Segment, VideoStatus
 
 OLD_FILE_NAME = "2026-01-15 Old Title [dQw4w9WgXcQ].md"
 NEW_FILE_NAME = "2026-12-02 Some Title [dQw4w9WgXcQ].md"
@@ -86,7 +86,7 @@ def test_other_videos_transcript_files_do_not_cause_a_skip(tmp_path: Path) -> No
 
 def test_force_replaces_digest_and_transcript_file(tmp_path: Path) -> None:
     old = _existing_transcript(tmp_path)
-    store = FakeDigestStore()
+    store = FakeDigestStore(digests=[Digest("dQw4w9WgXcQ", "Old Title", "<p>old</p>")])
 
     [result] = run(
         _source(), tmp_path, "https://youtu.be/dQw4w9WgXcQ", digest_store=store, force=True
@@ -96,9 +96,42 @@ def test_force_replaces_digest_and_transcript_file(tmp_path: Path) -> None:
     assert result.transcript_file == tmp_path / NEW_FILE_NAME
     assert store.replaced == ["dQw4w9WgXcQ"]
     assert store.created == []
-    assert [d.video_id for d in store.digests] == ["dQw4w9WgXcQ"]
+    [digest] = store.digests
+    assert digest.title == "Some Title"
     assert [p.name for p in tmp_path.iterdir()] == [NEW_FILE_NAME]
     assert not old.exists()
+
+
+def test_force_removes_all_old_transcript_files_of_the_video(tmp_path: Path) -> None:
+    _existing_transcript(tmp_path, OLD_FILE_NAME)
+    _existing_transcript(tmp_path, "2026-03-01 Another Title [dQw4w9WgXcQ].md")
+    other = _existing_transcript(tmp_path, "2026-01-15 Old Title [AAAAAAAAAAA].md")
+
+    run(_source(), tmp_path, "https://youtu.be/dQw4w9WgXcQ", force=True)
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == [other.name, NEW_FILE_NAME]
+
+
+def test_force_reports_old_files_that_cannot_be_removed_and_removes_the_others(
+    tmp_path: Path,
+) -> None:
+    # A non-empty directory cannot be unlinked, on macOS and Linux alike.
+    stuck = tmp_path / "2026-01-01 Stuck [dQw4w9WgXcQ].md"
+    stuck.mkdir()
+    (stuck / "content").write_text("x")
+    removable = _existing_transcript(tmp_path, "2026-02-01 Removable [dQw4w9WgXcQ].md")
+    store = FakeDigestStore()
+
+    [result] = run(
+        _source(), tmp_path, "https://youtu.be/dQw4w9WgXcQ", digest_store=store, force=True
+    )
+
+    assert result.status is VideoStatus.FAILED
+    assert result.reason is not None
+    assert result.reason.startswith("Could not remove old Transcript file 2026-01-01 Stuck")
+    assert store.replaced == ["dQw4w9WgXcQ"]
+    assert (tmp_path / NEW_FILE_NAME).exists()
+    assert not removable.exists()
 
 
 def test_force_overwrites_transcript_file_with_the_same_name(tmp_path: Path) -> None:

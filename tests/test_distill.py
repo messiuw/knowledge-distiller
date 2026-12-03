@@ -1,61 +1,9 @@
-from dataclasses import dataclass, field
-from datetime import date
 from pathlib import Path
 
 import pytest
+from fakes import MANUAL_EN, FakeDigestStore, FakeVideoSource, run
 
-from knowledge_distiller.pipeline import (
-    CaptionTrack,
-    Segment,
-    VideoMetadata,
-    VideoResult,
-    VideoSourceError,
-    VideoStatus,
-    distill,
-)
-
-TODAY = date(2026, 12, 2)
-
-
-@dataclass
-class FakeVideoSource:
-    videos: dict[str, VideoMetadata] = field(default_factory=dict)
-    captions: dict[tuple[str, CaptionTrack], list[Segment]] = field(default_factory=dict)
-
-    def add(
-        self,
-        video_id: str,
-        *,
-        title: str = "Some Title",
-        channel: str = "Some Channel",
-        language: str | None = "en",
-        tracks: dict[CaptionTrack, list[Segment]] | None = None,
-    ) -> None:
-        tracks = tracks or {}
-        self.videos[video_id] = VideoMetadata(
-            video_id=video_id,
-            title=title,
-            channel=channel,
-            language=language,
-            caption_tracks=list(tracks),
-        )
-        for track, segments in tracks.items():
-            self.captions[(video_id, track)] = segments
-
-    def fetch_metadata(self, video_id: str) -> VideoMetadata:
-        if video_id not in self.videos:
-            raise VideoSourceError(f"Video {video_id} is unavailable")
-        return self.videos[video_id]
-
-    def fetch_captions(self, video_id: str, track: CaptionTrack) -> list[Segment]:
-        return self.captions[(video_id, track)]
-
-
-MANUAL_EN = CaptionTrack(language="en", automatic=False)
-
-
-def run(source: FakeVideoSource, transcript_dir: Path, *urls: str) -> list[VideoResult]:
-    return distill(list(urls), video_source=source, transcript_dir=transcript_dir, today=TODAY)
+from knowledge_distiller.pipeline import CaptionTrack, Segment, VideoStatus
 
 
 def test_writes_transcript_file_from_manual_captions_in_original_language(tmp_path: Path) -> None:
@@ -290,13 +238,16 @@ def test_creates_missing_transcript_folder(tmp_path: Path) -> None:
     assert [p.name for p in transcript_dir.iterdir()] == ["2026-12-02 Some Title [dQw4w9WgXcQ].md"]
 
 
-def test_reports_unwritable_transcript_folder_as_failed(tmp_path: Path) -> None:
+def test_unwritable_transcript_folder_fails_before_any_digest_is_written(tmp_path: Path) -> None:
     source = FakeVideoSource()
     source.add("dQw4w9WgXcQ", tracks={MANUAL_EN: [Segment(0.0, "Hello.")]})
     blocking_file = tmp_path / "Transcripts"
     blocking_file.write_text("not a folder")
+    store = FakeDigestStore()
 
-    [result] = run(source, blocking_file, "https://youtu.be/dQw4w9WgXcQ")
+    [result] = run(source, blocking_file, "https://youtu.be/dQw4w9WgXcQ", digest_store=store)
+
+    assert store.digests == []
 
     assert result.status is VideoStatus.FAILED
     assert result.reason is not None

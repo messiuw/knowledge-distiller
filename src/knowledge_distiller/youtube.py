@@ -32,6 +32,7 @@ class YtDlpVideoSource:
             video_id=video_id,
             title=_required_text(info, "title", video_id),
             channel=_required_text(info, "channel", video_id),
+            duration_seconds=_duration_seconds(info, video_id),
             language=language if isinstance(language, str) else _original_language(automatic),
             caption_tracks=tracks,
         )
@@ -88,6 +89,13 @@ def _required_text(info: YtDlpInfo, key: str, video_id: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise VideoSourceError(f"Video {video_id} has no {key}")
     return value
+
+
+def _duration_seconds(info: YtDlpInfo, video_id: str) -> int:
+    duration = info.get("duration")
+    if not isinstance(duration, int | float):
+        raise VideoSourceError(f"Video {video_id} has no duration")
+    return int(duration)
 
 
 def _parse_json3(data: Mapping[str, object]) -> list[Segment]:

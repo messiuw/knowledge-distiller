@@ -14,7 +14,7 @@ uv tool install .
 distill https://www.youtube.com/watch?v=<id>
 ```
 
-The Transcript is written to `Knowledge Distiller/Transcripts` in iCloud Drive.
+The Digest (German Summary and Key Points, produced via `claude -p`) is written to the "Knowledge Distiller" folder of the iCloud account in Apple Notes; the Transcript goes to `Knowledge Distiller/Transcripts` in iCloud Drive.
 
 ## Development
 

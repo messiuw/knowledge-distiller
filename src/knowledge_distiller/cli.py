@@ -5,8 +5,12 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from knowledge_distiller.notes import AppleNotesDigestStore
 from knowledge_distiller.pipeline import VideoResult, VideoStatus, distill
+from knowledge_distiller.summarizer import ClaudeSummarizer
 from knowledge_distiller.youtube import YtDlpVideoSource
+
+NOTES_FOLDER = "Knowledge Distiller"
 
 DEFAULT_TRANSCRIPT_DIR = (
     Path.home()
@@ -28,6 +32,8 @@ def main(argv: list[str] | None = None) -> int:
     results = distill(
         args.urls,
         video_source=YtDlpVideoSource(),
+        summarizer=ClaudeSummarizer(),
+        digest_store=AppleNotesDigestStore(NOTES_FOLDER),
         transcript_dir=DEFAULT_TRANSCRIPT_DIR,
         today=date.today(),
     )

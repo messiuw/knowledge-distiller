@@ -37,7 +37,9 @@ def transcript_file_name(processed_on: date, title: str, video_id: str) -> str:
 
 
 def render_transcript(header: TranscriptHeader, segments: list[Segment]) -> str:
-    paragraphs = "\n\n".join(f"{_timestamp(start)} {text}" for start, text in _paragraphs(segments))
+    paragraphs = "\n\n".join(
+        f"[{format_timestamp(start)}] {text}" for start, text in _paragraphs(segments)
+    )
     return (
         f"# {_single_line(header.title)}\n"
         "\n"
@@ -73,13 +75,13 @@ def _paragraphs(segments: list[Segment]) -> list[tuple[float, str]]:
     return [(start, " ".join(texts)) for start, texts in paragraphs]
 
 
-def _timestamp(seconds: float) -> str:
+def format_timestamp(seconds: float) -> str:
     total = int(seconds)
     hours, rest = divmod(total, 3600)
     minutes, secs = divmod(rest, 60)
     if hours:
-        return f"[{hours}:{minutes:02d}:{secs:02d}]"
-    return f"[{minutes:02d}:{secs:02d}]"
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
 
 
 def _single_line(text: str) -> str:

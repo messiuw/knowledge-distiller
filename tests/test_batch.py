@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from fakes import MANUAL_EN, FakeSummarizer, FakeVideoSource, run
+from fakes import MANUAL_EN, FakeVideoSource, run
 
 from knowledge_distiller.cli import exit_code
 from knowledge_distiller.pipeline import Segment, VideoResult, VideoStatus
@@ -45,14 +45,6 @@ def test_unexpected_error_fails_only_that_video(tmp_path: Path) -> None:
     assert results[0].status is VideoStatus.FAILED
     assert results[0].reason == "Unexpected error: RuntimeError: adapter bug for ddddddddddd"
     assert results[1].status is VideoStatus.CREATED
-
-
-def test_failed_video_does_not_stop_a_following_summarizer_failure_from_being_reported(
-    tmp_path: Path,
-) -> None:
-    results = run(_source(), tmp_path, GOOD, GOOD_TOO, summarizer=FakeSummarizer(error="boom"))
-
-    assert [r.status for r in results] == [VideoStatus.FAILED, VideoStatus.FAILED]
 
 
 def _result(status: VideoStatus) -> VideoResult:

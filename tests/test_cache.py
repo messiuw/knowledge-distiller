@@ -142,3 +142,36 @@ def test_unwritable_cache_fails_the_video(tmp_path: Path) -> None:
     assert result.reason is not None
     assert result.reason.startswith("Could not write Transcript cache:")
     assert not transcript_dir.exists()
+
+
+def test_captions_entry_wins_over_whisper_entry_without_transcribe_option(tmp_path: Path) -> None:
+    cache = cache_dir_for(tmp_path)
+    cache.mkdir()
+    (cache / CAPTIONS_ENTRY).write_text("captions transcript")
+    (cache / WHISPER_ENTRY).write_text("whisper transcript")
+    summarizer = FakeSummarizer()
+
+    [result] = run(_captions_source(), tmp_path, URL, summarizer=summarizer)
+
+    assert result.status is VideoStatus.CREATED
+    assert summarizer.transcripts == ["captions transcript"]
+
+
+def test_cache_entry_that_cannot_be_removed_only_warns(tmp_path: Path) -> None:
+    cache = cache_dir_for(tmp_path)
+    cache.mkdir()
+    (cache / CAPTIONS_ENTRY).write_text("captions transcript")
+    stuck = cache / WHISPER_ENTRY
+    stuck.mkdir()
+    (stuck / "content").write_text("x")
+    old = tmp_path / "2026-01-01 Old [dQw4w9WgXcQ].md"
+    old.write_text("old")
+
+    [result] = run(_captions_source(), tmp_path, URL, force=True)
+
+    assert result.status is VideoStatus.CREATED
+    assert result.warning is not None
+    assert result.warning.startswith("Digest and Transcript file written, but cleanup failed: ")
+    assert f"Could not remove cached Transcript {WHISPER_ENTRY}" in result.warning
+    assert not old.exists()
+    assert not (cache / CAPTIONS_ENTRY).exists()

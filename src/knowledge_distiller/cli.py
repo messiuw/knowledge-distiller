@@ -64,7 +64,8 @@ def exit_code(results: list[VideoResult]) -> int:
 
 def _result_line(result: VideoResult) -> str:
     if result.status is VideoStatus.CREATED:
-        return f"created  {result.video_id}  {result.transcript_file}"
+        line = f"created  {result.video_id}  {result.transcript_file}"
+        return f"{line}  (warning: {result.warning})" if result.warning else line
     if result.status is VideoStatus.SKIPPED:
         return f"skipped  {result.video_id}  {result.reason}"
     return f"failed   {result.video_id or result.url}  {result.reason}"

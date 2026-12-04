@@ -4,9 +4,6 @@ import subprocess
 
 from knowledge_distiller.pipeline import Digest, DigestStoreError
 
-# Generous, so the first-run macOS automation prompt for Notes can be answered.
-TIMEOUT_SECONDS = 600
-
 # Values are passed as arguments, never interpolated into the script.
 _CREATE_NOTE = """\
 on run argv
@@ -55,8 +52,9 @@ end run
 
 
 class AppleNotesDigestStore:
-    def __init__(self, folder_name: str) -> None:
+    def __init__(self, folder_name: str, timeout_seconds: int) -> None:
         self._folder_name = folder_name
+        self._timeout_seconds = timeout_seconds
 
     def create(self, digest: Digest) -> None:
         self._run_script(_CREATE_NOTE, self._folder_name, digest.html)
@@ -71,7 +69,7 @@ class AppleNotesDigestStore:
                 input=script,
                 capture_output=True,
                 text=True,
-                timeout=TIMEOUT_SECONDS,
+                timeout=self._timeout_seconds,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as error:

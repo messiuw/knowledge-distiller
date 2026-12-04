@@ -4,6 +4,8 @@ from datetime import date
 from pathlib import Path
 
 from knowledge_distiller.pipeline import (
+    DEFAULT_MAX_KEY_POINTS,
+    DEFAULT_MIN_KEY_POINTS,
     CaptionTrack,
     Digest,
     DigestStoreError,
@@ -151,10 +153,19 @@ def run(
     transcribe: bool = False,
     force: bool = False,
     cache_dir: Path | None = None,
+    min_key_points: int = DEFAULT_MIN_KEY_POINTS,
+    max_key_points: int = DEFAULT_MAX_KEY_POINTS,
+    progress: list[str] | None = None,
 ) -> list[VideoResult]:
+    messages = progress if progress is not None else []
     return distill(
         list(urls),
-        Options(transcribe=transcribe, force=force),
+        Options(
+            transcribe=transcribe,
+            force=force,
+            min_key_points=min_key_points,
+            max_key_points=max_key_points,
+        ),
         video_source=source,
         transcriber=transcriber or FakeTranscriber(),
         summarizer=summarizer or FakeSummarizer(),
@@ -162,4 +173,5 @@ def run(
         transcript_dir=transcript_dir,
         cache_dir=cache_dir or cache_dir_for(transcript_dir),
         today=TODAY,
+        progress=messages.append,
     )

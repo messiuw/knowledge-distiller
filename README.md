@@ -2,6 +2,8 @@
 
 `distill` turns a YouTube Video into a Digest in Apple Notes (see `GLOSSARY.md`).
 
+It runs on macOS only: it writes to Apple Notes and iCloud Drive and transcribes locally with whisper.cpp (see `docs/adr/0001-mac-only-local-processing.md`).
+
 ## Install
 
 ```bash
@@ -98,3 +100,11 @@ uv run ruff check
 uv run ruff format --check
 uv run mypy
 ```
+
+## Disclaimer
+
+`distill` downloads Video audio and captions via `yt-dlp`. You are responsible for making sure your use complies with YouTube's Terms of Service and the rights of the content owners.
+
+## License
+
+MIT, see `LICENSE`.

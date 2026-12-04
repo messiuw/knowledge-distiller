@@ -3,6 +3,8 @@ name = "knowledge-distiller"
 version = "0.1.0"
 description = "Turn a YouTube Video into a Digest in Apple Notes"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
     "yt-dlp",

@@ -56,6 +56,22 @@ min_key_points = 5
 max_key_points = 10
 ```
 
+## Troubleshooting
+
+### `zsh: no matches found: https://www.youtube.com/watch?v=…`
+
+zsh treats the `?` in the URL as a filename wildcard and aborts before `distill` even starts. Put the URL in quotes:
+
+```bash
+distill "https://www.youtube.com/watch?v=<id>"
+```
+
+Links copied from YouTube often carry `?si=…` or `&t=…`, so quoting is the safe habit. To paste URLs without quotes, turn off wildcard expansion for `distill` only by adding this line to `~/.zshrc` (then open a new terminal or run `source ~/.zshrc`):
+
+```bash
+alias distill='noglob distill'
+```
+
 ## Uninstall
 
 Uninstall by package name (not by the command name `distill`):

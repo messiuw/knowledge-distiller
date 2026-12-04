@@ -56,6 +56,23 @@ min_key_points = 5
 max_key_points = 10
 ```
 
+## Uninstall
+
+Uninstall by package name (not by the command name `distill`):
+
+```bash
+uv tool uninstall knowledge-distiller
+```
+
+`uv tool list` shows which tools are installed through uv.
+
+This only removes the command. The following stay in place and can be removed by hand if wanted:
+
+- Cache with the Whisper model (about 1.6 GB) and the Transcript cache: `rm -rf ~/Library/Caches/knowledge-distiller`
+- Config file, if one was created: `rm -rf ~/.config/knowledge-distiller`
+- Digests in the "Knowledge Distiller" folder in Apple Notes and Transcript files in `iCloud Drive/Knowledge Distiller/Transcripts`; these are the results and are not touched by uninstalling
+- Homebrew packages, if nothing else needs them: `brew uninstall whisper-cpp ffmpeg`
+
 ## Development
 
 ```bash
